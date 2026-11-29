@@ -29,6 +29,11 @@ public class ExplorerStorageTermTests
         state.AddBlock(new Block { Id = "b1", Height = 1, Transactions = new() { Term("st-1", "[{\"fileId\":\"aaaa1111bbbb\",\"status\":\"active\"}]") } });
         state.AddBlock(new Block { Id = "b2", Height = 2, Transactions = new() { Term("st-2", "[{\"fileId\":\"cccc2222dddd\",\"status\":\"ended\"}]") } });
         state.AddBlock(new Block { Id = "b3", Height = 3, Transactions = new() { Term("st-3", "[{\"fileId\":\"aaaa1111bbbb\",\"status\":\"stopped\"}]") } });
+        state.AddBlock(new Block { Id = "b4", Height = 4, Transactions = new() { new Transaction
+        {
+            Id = "lr-000000000001-0000", Type = TransactionType.LedgerRows, From = "central", Timestamp = 1_800_000_001,
+            Data = new Dictionary<string, object> { ["anchorSeq"] = 1, ["part"] = 0, ["parts"] = 1, ["rows"] = "[]" },
+        } } });
         return new ExplorerController(state, new TransactionPool(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mempool-" + System.Guid.NewGuid().ToString("N") + ".json"), NullLogger<TransactionPool>.Instance), new NodeConfig());
     }
 
@@ -48,5 +53,13 @@ public class ExplorerStorageTermTests
     {
         var d = Json(Controller().StorageTerms(afterHeight: 1));
         d.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("Id").GetString()).Should().Equal("st-2", "st-3");
+    }
+
+    [Fact]
+    public void Ledger_rows_feed_returns_only_LedgerRows_above_a_height()
+    {
+        var d = Json(Controller().LedgerRows(afterHeight: 0));
+        d.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("Id").GetString()).Should().Equal("lr-000000000001-0000");
+        Json(Controller().LedgerRows(afterHeight: 4)).GetProperty("items").GetArrayLength().Should().Be(0);
     }
 }

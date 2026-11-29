@@ -106,11 +106,23 @@ namespace Deltanium.Blocker.Controllers
         /// signature, so a Store can follow the chain and check Central's signature itself.
         /// </summary>
         [HttpGet("storage-terms")]
-        public IActionResult StorageTerms([FromQuery] long afterHeight = -1, [FromQuery] int limit = 50)
+        public IActionResult StorageTerms([FromQuery] long afterHeight = -1, [FromQuery] int limit = 50) =>
+            ConfirmedOfType(nameof(TransactionType.StorageTerm), afterHeight, limit);
+
+        /// <summary>
+        /// Confirmed LedgerRows txs in blocks above <paramref name="afterHeight"/>, oldest first, with data and
+        /// signature (the SignPayload is rebuilt from id, timestamp and data). Stores follow these to learn from the chain alone when an item may be deleted (its
+        /// <c>term:*</c> rows), checking Central's signature themselves.
+        /// </summary>
+        [HttpGet("ledger-rows")]
+        public IActionResult LedgerRows([FromQuery] long afterHeight = -1, [FromQuery] int limit = 50) =>
+            ConfirmedOfType(nameof(TransactionType.LedgerRows), afterHeight, limit);
+
+        private IActionResult ConfirmedOfType(string type, long afterHeight, int limit)
         {
             limit = Math.Clamp(limit, 1, 200);
             var rows = EnumerateConfirmed()
-                .Where(t => t.BlockHeight > afterHeight && string.Equals(t.Type, nameof(TransactionType.StorageTerm), StringComparison.OrdinalIgnoreCase))
+                .Where(t => t.BlockHeight > afterHeight && string.Equals(t.Type, type, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(t => t.BlockHeight)
                 .ToList();
             // Never cut a block in half: a reader resumes from the last height it saw.
