@@ -29,7 +29,9 @@ namespace Deltanium.Blocker.Services.Ledger
             [property: JsonPropertyName("amount")] string Amount,
             [property: JsonPropertyName("kind")] string Kind,
             [property: JsonPropertyName("refId")] string? RefId,
-            [property: JsonPropertyName("at")] string At);
+            [property: JsonPropertyName("at")] string At,
+            // The owner's signed request on a row that takes their D (not part of the leaf); see LedgerRowAuth.
+            [property: JsonPropertyName("auth")] RowAuth? Auth = null);
 
         public sealed class Check
         {
@@ -48,11 +50,16 @@ namespace Deltanium.Blocker.Services.Ledger
         private readonly Dictionary<long, int> _partCount = new();
         private readonly Dictionary<long, string> _windowLedgerRoot = new();
         private readonly List<Check> _checks = new();
+        private readonly Dictionary<string, long> _usedAuth = new(StringComparer.Ordinal); // signature -> window
+
 
         public long AppliedSeq { get; private set; }
         public long ProcessedHeight { get; private set; } = -1;
         public IReadOnlyDictionary<string, decimal> Balances => _balances;
         public IReadOnlyList<Check> Checks => _checks;
+        /// <summary>Did this user signature already pay for rows of another applied window? (a second use is a replay;
+        /// the same window published again is not)</summary>
+        public bool AuthUsedBefore(string signature, long seq) => _usedAuth.TryGetValue(signature, out var s) && s != seq;
         /// <summary>Windows seen on chain but not applied yet (a part or an earlier window is missing).</summary>
         public IEnumerable<long> WaitingSeqs => _parts.Keys.Where(s => s > AppliedSeq).OrderBy(s => s);
 
@@ -98,6 +105,7 @@ namespace Deltanium.Blocker.Services.Ledger
                 var seq = AppliedSeq + 1;
                 var rows = next.Values.SelectMany(r => r).ToList();
                 foreach (var r in rows) Move(r);
+                foreach (var r in rows) if (!string.IsNullOrEmpty(r.Auth?.Signature)) _usedAuth.TryAdd(r.Auth!.Signature, seq);
                 _windowLedgerRoot[seq] = LedgerMerkle.Root(rows.Select(RowLeaf));
                 var check = new Check { Seq = seq, Rows = rows.Count, AppliedAtHeight = block.Height, RootAfter = StateRoot };
                 Verify(check);
@@ -135,6 +143,7 @@ namespace Deltanium.Blocker.Services.Ledger
             foreach (var kv in _parts) c._parts[kv.Key] = new SortedDictionary<int, List<Row>>(kv.Value);
             foreach (var kv in _partCount) c._partCount[kv.Key] = kv.Value;
             foreach (var kv in _windowLedgerRoot) c._windowLedgerRoot[kv.Key] = kv.Value;
+            foreach (var kv in _usedAuth) c._usedAuth[kv.Key] = kv.Value;
             foreach (var x in _checks) c._checks.Add(new Check
             {
                 Seq = x.Seq, Rows = x.Rows, AppliedAtHeight = x.AppliedAtHeight, RootAfter = x.RootAfter,

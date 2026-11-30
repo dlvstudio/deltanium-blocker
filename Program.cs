@@ -248,10 +248,15 @@ try
         new BlockBuilder(config, provider.GetRequiredService<TransactionPool>(), provider.GetRequiredService<NodeState>(), provider.GetRequiredService<ILogger<BlockBuilder>>(),
             provider.GetRequiredService<Deltanium.Blocker.Services.Ledger.ChainLedgerService>()));
     builder.Services.AddSingleton<TransactionValidationService>(provider =>
-        new TransactionValidationService(
+    {
+        var v = new TransactionValidationService(
             provider.GetRequiredService<ILogger<TransactionValidationService>>(),
             config.CentralApiPublicKey,
-            config.SuperAdminPublicKey));
+            config.SuperAdminPublicKey);
+        var chainLedger = provider.GetRequiredService<Deltanium.Blocker.Services.Ledger.ChainLedgerService>();
+        v.LedgerAuthUsedBefore = (sig, seq) => chainLedger.Snapshot().AuthUsedBefore(sig, seq);
+        return v;
+    });
     builder.Services.AddSingleton<MetricsService>();
     builder.Services.AddSingleton<Deltanium.Blocker.Services.Ledger.ILedgerProofClient>(_ =>
         new Deltanium.Blocker.Services.Ledger.LedgerProofClient(config.CentralEndpoint));

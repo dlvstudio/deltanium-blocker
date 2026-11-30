@@ -17,6 +17,23 @@ namespace Deltanium.Blocker.Services.Utils
         private readonly string? _trustedCentralPublicKey;
         private readonly string? _trustedSuperAdminPublicKey;
 
+        /// <summary>
+        /// LEDGER_AUTH_CHECK: enforce (default) refuses LedgerRows that take a user's D without that user's signature;
+        /// warn only logs; off skips the check. Rows booked before LEDGER_AUTH_SINCE are exempt (history from before the
+        /// rule); by default the moment Central stopped booking unsigned debits on each network.
+        /// </summary>
+        public string LedgerAuthMode { get; set; } =
+            (Environment.GetEnvironmentVariable("LEDGER_AUTH_CHECK") ?? "enforce").Trim().ToLowerInvariant();
+        public static string DefaultLedgerAuthSince =>
+            Deltanium.Blocker.Core.NetworkScope.Id == "deltanium-test" ? "2026-11-30T14:00:00Z" : "2026-12-01T00:00:00Z";
+        public DateTime? LedgerAuthSince { get; set; } =
+            DateTime.TryParse(Environment.GetEnvironmentVariable("LEDGER_AUTH_SINCE") ?? DefaultLedgerAuthSince,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var since)
+                ? since : null;
+        /// <summary>Signature already paid for another window? (set from the chain ledger; null skips the replay check)</summary>
+        public Func<string, long, bool>? LedgerAuthUsedBefore { get; set; }
+
         public TransactionValidationService(
             ILogger<TransactionValidationService> logger,
             string? trustedCentralPublicKey = null,
@@ -505,6 +522,20 @@ namespace Deltanium.Blocker.Services.Utils
                         // (Central booked a few before it started rounding amounts to the 1e-10 unit).
                         error = "LedgerRows row needs id, kind, at, a non-negative amount and an account";
                         return false;
+                    }
+                }
+                if (LedgerAuthMode != "off")
+                {
+                    var authErr = Ledger.LedgerRowAuth.Check(list, LedgerAuthSince,
+                        LedgerAuthUsedBefore == null ? null : sig => LedgerAuthUsedBefore(sig, seq));
+                    if (authErr != null)
+                    {
+                        if (LedgerAuthMode == "enforce")
+                        {
+                            error = "LedgerRows: " + authErr;
+                            return false;
+                        }
+                        _logger.LogWarning("LedgerRows {TxId} (warn mode): {Error}", req.Id, authErr);
                     }
                 }
             }
