@@ -176,9 +176,73 @@ namespace Deltanium.Blocker.Services.Utils
                 _logger.LogWarning("Validation failed for tx {TxId}: {Error}", req.Id, error);
                 return false;
             }
-            // Content is dynamic: Blocker does not validate status, startDateUnix, endDateUnix, contractType, etc.
-            // Only envelope (hash + 2 signatures) and content.appPublicKey / content.storageNodePublicKey are required.
+            // A paid month (TimeFixed, at most 32 days): the fee in it is what the owner paid this Store. So the hash must
+            // be the content's own (nothing in it, the fee included, changed after signing), and Central must have
+            // signed it too: Central checked the fee and moved the D from the owner to the Store. Older contract shapes
+            // (open-ended, yearly) keep the two-signature rule.
+            if (IsMonthlyContract(contentElement))
+            {
+                if (!ContentHashMatches(contentElement, hash))
+                {
+                    error = "Contract hash does not match its content";
+                    _logger.LogWarning("Validation failed for tx {TxId}: {Error}", req.Id, error);
+                    return false;
+                }
+                var centralSignature = contractElement.TryGetProperty("centralSignature", out var csig) && csig.ValueKind == JsonValueKind.String
+                    ? csig.GetString() : null;
+                if (string.IsNullOrWhiteSpace(_trustedCentralPublicKey) || string.IsNullOrWhiteSpace(centralSignature) ||
+                    !SignatureVerifier.Verify(_trustedCentralPublicKey, hash, centralSignature))
+                {
+                    error = "Monthly contract needs Central's signature (fee checked and paid)";
+                    _logger.LogWarning("Validation failed for tx {TxId}: {Error}", req.Id, error);
+                    return false;
+                }
+            }
             return true;
+        }
+
+        private static long? ContentLong(JsonElement content, string name) =>
+            !content.TryGetProperty(name, out var v) ? null
+            : v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n
+            : v.ValueKind == JsonValueKind.String && long.TryParse(v.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var m) ? m
+            : null;
+
+        /// <summary>A paid month: TimeFixed, start..end at most 32 days.</summary>
+        public static bool IsMonthlyContract(JsonElement content) =>
+            content.ValueKind == JsonValueKind.Object &&
+            content.TryGetProperty("contractType", out var t) && t.ValueKind == JsonValueKind.String &&
+            string.Equals(t.GetString(), "TimeFixed", StringComparison.OrdinalIgnoreCase) &&
+            ContentLong(content, "startDateUnix") is { } start && ContentLong(content, "endDateUnix") is { } end &&
+            end > start && end - start <= 32L * 86400;
+
+        /// <summary>
+        /// The Store's canonical hash of the content (sorted keys, numbers as numbers, totalFee an F10 string, fileIds
+        /// sorted). The Store hashes while the status is still PendingAppApproval and submits it as Active: either matches.
+        /// </summary>
+        public static bool ContentHashMatches(JsonElement content, string hash)
+        {
+            string Canonical(string status)
+            {
+                var sb = new StringBuilder("{");
+                var first = true;
+                foreach (var p in content.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    if (!first) sb.Append(',');
+                    first = false;
+                    sb.Append(JsonSerializer.Serialize(p.Name)).Append(':');
+                    if (p.Name == "status") sb.Append(JsonSerializer.Serialize(status));
+                    else if (p.Name is "createdAtUnix" or "startDateUnix" or "endDateUnix" or "totalFileSize")
+                        sb.Append(ContentLong(content, p.Name)?.ToString(CultureInfo.InvariantCulture) ?? "null");
+                    else if (p.Name == "fileIds" && p.Value.ValueKind == JsonValueKind.Array)
+                        sb.Append(JsonSerializer.Serialize(p.Value.EnumerateArray().Select(x => x.GetString() ?? "").OrderBy(x => x, StringComparer.Ordinal).ToList()));
+                    else if (p.Value.ValueKind == JsonValueKind.String) sb.Append(JsonSerializer.Serialize(p.Value.GetString()));
+                    else sb.Append(p.Value.GetRawText());
+                }
+                return sb.Append('}').ToString();
+            }
+            var current = content.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() ?? "" : "";
+            return new[] { current, "PendingAppApproval", "Active" }.Distinct()
+                .Any(s => string.Equals(ComputeSha256Hex(Canonical(s)), hash, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>Build canonical JSON string from content JsonElement (alphabetical keys). Must match Store serialization.</summary>
