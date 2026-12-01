@@ -32,10 +32,11 @@ public class LivePeerFollowTests(ITestOutputHelper output)
         var state = new NodeState(TestDataBuilder.CreateTempBlockStore());
         var pool = new TransactionPool(TestDataBuilder.CreateTempMempoolPath(), TestDataBuilder.CreateLogger<TransactionPool>());
         var ledger = new Deltanium.Blocker.Services.Ledger.ChainLedgerService(state);
-        var rules = new TransactionValidationService(NullLogger<TransactionValidationService>.Instance, key);
-        rules.LedgerAuthUsedBefore = (sig, seq) => ledger.Snapshot().AuthUsedBefore(sig, seq);
         var superAdmin = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync($"{centralUrl}/api/explorer/keys"))
             .RootElement.GetProperty("superAdmin").GetProperty("publicKey").GetString();
+        // Like a real node (SUPER_ADMIN_PUBLIC_KEY): TopUps carry Super Admin's signature.
+        var rules = new TransactionValidationService(NullLogger<TransactionValidationService>.Instance, key, superAdmin);
+        rules.LedgerAuthUsedBefore = (sig, seq) => ledger.Snapshot().AuthUsedBefore(sig, seq);
         rules.LedgerContextFor = (seq, earlier) => Deltanium.Blocker.Services.Ledger.LedgerContexts.From(
             ledger.Snapshot(), state.Chain, pool.Snapshot(), earlier, seq, superAdmin);
         var peers = new PeerDirectory(config, http, extraEndpoints: Array.Empty<string>());
@@ -56,6 +57,14 @@ public class LivePeerFollowTests(ITestOutputHelper output)
                          $"local tip {state.Height} {state.LatestBlockId}; peer tip {tip.GetProperty("height")} {tip.GetProperty("id")}; " +
                          $"blocks with a Central slot: {state.Chain.Count(b => b.SlotNonce.Length > 0)}; " +
                          $"ledger windows applied: {ledger.Snapshot().AppliedSeq}; system rules since {rules.LedgerSystemSince:o}");
+        if (state.Height < tip.GetProperty("height").GetInt64() - 1)
+        {
+            // Say why the next block was refused.
+            var next = System.Text.Json.JsonSerializer.Deserialize<List<Deltanium.Blocker.Core.Block>>(
+                await tipClient.GetStringAsync($"{baseUrl}/api/chain/blocks?from={state.Height + 1}&limit=1"), PeerSyncService.Json)!;
+            var (v, why) = await acceptor.TryAcceptAsync(next[0]);
+            output.WriteLine($"block {next[0].Height}: {v} {why}");
+        }
         state.Height.Should().BeGreaterThanOrEqualTo(tip.GetProperty("height").GetInt64() - 1);
     }
 }

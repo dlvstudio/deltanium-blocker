@@ -86,7 +86,15 @@ namespace Deltanium.Blocker.Services
                         continue;
                     }
 
-                    var auth = await _coordinator.RequestBlockSlotAsync();
+                    var tipHeight = _state.Height;
+                    var tipId = _state.LatestBlockId;
+                    var auth = await _coordinator.RequestBlockSlotAsync(tipHeight, tipId);
+                    // A slot for the block after our tip only: if a peer's block landed meanwhile, ask again.
+                    if (auth != null && auth.Bound && (_state.Height != tipHeight || _state.LatestBlockId != tipId))
+                    {
+                        _logger.LogInformation("[BLOCK] Chain moved while asking for a slot; asking again.");
+                        auth = null;
+                    }
                     if (auth != null)
                     {
                         var block = _builder.BuildBlock(auth);

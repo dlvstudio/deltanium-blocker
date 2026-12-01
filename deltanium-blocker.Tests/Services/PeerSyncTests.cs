@@ -92,6 +92,35 @@ public class PeerSyncTests
         a.State.Height.Should().Be(2);
     }
 
+    /// <summary>A slot Central bound to (height, previous id), as Central grants them since 2026-12-01.</summary>
+    private Block MakeBound(Node n, long slotHeight, string previousId)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var nonce = Guid.NewGuid().ToString("N");
+        var sig = Sign(_central, $"BLOCK_SLOT|{n.Config.NodePublicKey}|{now - 5}|{now + 60}|{nonce}|True" + Block.SlotParent(slotHeight, previousId));
+        var block = n.Builder.BuildBlock(new CentralAuthorization(sig, Central, 0, null, null, now - 5, now + 60, nonce, slotHeight, previousId));
+        n.State.TryAppend(block, () => true).Should().BeTrue();
+        return block;
+    }
+
+    [Fact]
+    public async Task A_bound_slot_is_good_only_for_the_block_it_names()
+    {
+        var a = MakeNode(_keyA, _keyA, _keyB);
+        var b = MakeNode(_keyB, _keyA, _keyB);
+        var b1 = MakeBound(a, 1, _genesis.Id);
+        b1.SlotBound.Should().BeTrue();
+        (await b.Acceptor.TryAcceptAsync(b1)).Verdict.Should().Be(PeerBlockVerdict.Accepted);
+
+        // A slot Central gave for height 1 cannot make height 2 (the fork of 2026-12-01 needed exactly that freedom).
+        var reused = MakeBound(a, 1, _genesis.Id);
+        reused.Height.Should().Be(2);
+        (await b.Acceptor.TryAcceptAsync(reused)).Reason.Should().Contain("did not grant");
+        // Nor can the binding be dropped on the way: the id and Central's signature both cover it.
+        var c = MakeNode(_keyB, _keyA, _keyB);
+        (await c.Acceptor.TryAcceptAsync(b1 with { SlotBound = false })).Verdict.Should().Be(PeerBlockVerdict.Invalid);
+    }
+
     [Fact]
     public async Task A_slot_Central_did_not_grant_is_refused()
     {

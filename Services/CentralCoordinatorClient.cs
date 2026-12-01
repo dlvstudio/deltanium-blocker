@@ -21,10 +21,30 @@ namespace Deltanium.Blocker.Services
             _logger = logger;
         }
 
-        public async Task<CentralAuthorization?> RequestBlockSlotAsync()
+        /// <summary>What a Block Creator signs to ask for the slot after its tip (network-scoped like every node signature).</summary>
+        public static string SlotRequestMessage(string publicKey, long tipHeight, string tipId, long timestamp) =>
+            $"BLOCK_SLOT_REQUEST|{publicKey.Trim()}|{tipHeight}|{tipId}|{timestamp}";
+
+        /// <param name="tipHeight">This node's chain tip: Central grants one slot per height, for the block after it.</param>
+        public async Task<CentralAuthorization?> RequestBlockSlotAsync(long? tipHeight = null, string? tipId = null)
         {
             var baseUrl = _config.CentralEndpoint.ToString().TrimEnd('/');
-            var requestBody = JsonSerializer.Serialize(new { blockerPubKey = _config.NodePublicKey });
+            object body = new { blockerPubKey = _config.NodePublicKey };
+            if (tipHeight != null && !string.IsNullOrEmpty(tipId))
+            {
+                var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                string? sig = null;
+                try
+                {
+                    var key = new NBitcoin.Key(Convert.FromHexString(_config.NodePrivateKey));
+                    var hash = System.Security.Cryptography.SHA256.HashData(
+                        Encoding.UTF8.GetBytes(NetworkScope.Scope(SlotRequestMessage(_config.NodePublicKey, tipHeight.Value, tipId, ts))));
+                    sig = Convert.ToBase64String(key.Sign(new NBitcoin.uint256(hash)).ToDER());
+                }
+                catch (Exception ex) { _logger.LogWarning("[COORDINATOR] Cannot sign the slot request: {Error}", ex.Message); }
+                body = new { blockerPubKey = _config.NodePublicKey, tipHeight, tipId, timestamp = ts, signature = sig };
+            }
+            var requestBody = JsonSerializer.Serialize(body);
             try
             {
                 var resp = await _httpClient.PostAsync($"{baseUrl}/api/blockcreatornode/block-slot",
@@ -62,6 +82,16 @@ namespace Deltanium.Blocker.Services
                 var toSign = $"BLOCK_SLOT|{p.BlockerPubKey}|{p.IssuedAt}|{p.ExpiresAt}|{p.Nonce}|{p.Granted}";
                 if (!string.IsNullOrEmpty(p.LedgerRoot))
                     toSign += $"|{p.LedgerAnchorSeq}|{p.LedgerRoot}|{p.BalancesRoot}";
+                if (!string.IsNullOrEmpty(p.PreviousId))
+                {
+                    // A bound slot must be for the block after the tip we asked from.
+                    if (tipHeight == null || p.SlotHeight != tipHeight + 1 || p.PreviousId != tipId)
+                    {
+                        _logger.LogWarning("[COORDINATOR] Block slot is for height {Height} after {Prev}, not after our tip {Tip}.", p.SlotHeight, p.PreviousId, tipHeight);
+                        return null;
+                    }
+                    toSign += Block.SlotParent(p.SlotHeight, p.PreviousId);
+                }
                 var pubKeyToUse = string.IsNullOrWhiteSpace(_config.CentralApiPublicKey) ? response.CentralPublicKey : _config.CentralApiPublicKey;
                 if (string.IsNullOrWhiteSpace(pubKeyToUse))
                 {
@@ -79,7 +109,8 @@ namespace Deltanium.Blocker.Services
                     return null;
                 }
                 return new CentralAuthorization(response.Signature, response.CentralPublicKey ?? string.Empty,
-                    p.LedgerAnchorSeq, p.LedgerRoot, p.BalancesRoot, p.IssuedAt, p.ExpiresAt, p.Nonce);
+                    p.LedgerAnchorSeq, p.LedgerRoot, p.BalancesRoot, p.IssuedAt, p.ExpiresAt, p.Nonce,
+                    p.SlotHeight, string.IsNullOrEmpty(p.PreviousId) ? null : p.PreviousId);
             }
             catch (Exception ex)
             {
@@ -104,6 +135,8 @@ namespace Deltanium.Blocker.Services
             public long LedgerAnchorSeq { get; set; }
             public string? LedgerRoot { get; set; }
             public string? BalancesRoot { get; set; }
+            public long SlotHeight { get; set; }
+            public string? PreviousId { get; set; }
         }
 
         private class BlockSlotResponse

@@ -89,12 +89,13 @@ icacls $dir /grant "${pool}:(OI)(CI)R" /T | Out-Null
 Write-Host "OK: new NODE_PRIVATE_KEY stored in $secretsPath (DPAPI). The value was never displayed."
 
 # 3. Restart without the old node_info.json so the node re-registers with the new key.
-Stop-WebAppPool -Name $Site -ErrorAction SilentlyContinue
+# Stop-WebAppPool throws on a pool that is already stopped, even with SilentlyContinue.
+if ((Get-WebAppPoolState -Name $Site).Value -ne "Stopped") { Stop-WebAppPool -Name $Site }
 $deadline = (Get-Date).AddSeconds(30)
 while ((Get-WebAppPoolState -Name $Site).Value -ne "Stopped" -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
 $nodeInfo = Join-Path $SitePath "node_info.json"
 if (Test-Path $nodeInfo) { Remove-Item $nodeInfo -Force; Write-Host "Deleted old node_info.json (held the compromised key)." }
-Start-WebAppPool -Name $Site
+if ((Get-WebAppPoolState -Name $Site).Value -ne "Started") { Start-WebAppPool -Name $Site }
 Invoke-WebRequest -Uri "https://$Site/api/version" -UseBasicParsing -TimeoutSec 30 | Out-Null
 
 # 4. Wait for registration and show the new public key only.

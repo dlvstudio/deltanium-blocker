@@ -38,6 +38,11 @@ namespace Deltanium.Blocker.Core
         public long SlotIssuedAt { get; init; }
         public long SlotExpiresAt { get; init; }
         public string SlotNonce { get; init; } = string.Empty;
+        /// <summary>
+        /// Central's slot names the block it extends (height and previous id): one slot per height, so two Block
+        /// Creators can no longer both hold a valid slot for the same place in the chain. False on older blocks.
+        /// </summary>
+        public bool SlotBound { get; init; }
 
         /// <summary>The string Central signed for this block's slot (same as Central's BlockSlotSignString).</summary>
         public static string SlotMessage(Block b)
@@ -45,8 +50,13 @@ namespace Deltanium.Blocker.Core
             var s = $"BLOCK_SLOT|{b.CreatorPublicKey}|{b.SlotIssuedAt}|{b.SlotExpiresAt}|{b.SlotNonce}|True";
             if (!string.IsNullOrEmpty(b.LedgerRoot))
                 s += $"|{b.LedgerAnchorSeq}|{b.LedgerRoot}|{b.BalancesRoot}";
+            if (b.SlotBound)
+                s += SlotParent(b.Height, b.PreviousId);
             return s;
         }
+
+        /// <summary>The part of a bound slot's signed string that names where the block goes.</summary>
+        public static string SlotParent(long height, string previousId) => $"|at:{height}:{previousId}";
 
         /// <summary>Preimage of the block id. Anchor fields are appended only when present (pre-anchor blocks keep their ids).</summary>
         public static string IdPayload(Block b)
@@ -58,6 +68,8 @@ namespace Deltanium.Blocker.Core
                 s += $":state:{b.StateSeq}:{b.StateRoot}";
             if (!string.IsNullOrEmpty(b.SlotNonce))
                 s += $":slot:{b.SlotIssuedAt}:{b.SlotExpiresAt}:{b.SlotNonce}:{b.CentralAuthorizationSignature}";
+            if (b.SlotBound)
+                s += ":bound";
             return s;
         }
 

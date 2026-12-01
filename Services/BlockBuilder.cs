@@ -60,7 +60,8 @@ namespace Deltanium.Blocker.Services
                 BalancesRoot = auth.BalancesRoot ?? string.Empty,
                 SlotIssuedAt = auth.IssuedAt,
                 SlotExpiresAt = auth.ExpiresAt,
-                SlotNonce = auth.Nonce ?? string.Empty
+                SlotNonce = auth.Nonce ?? string.Empty,
+                SlotBound = auth.Bound
             };
 
             if (_ledger != null)
@@ -109,7 +110,13 @@ namespace Deltanium.Blocker.Services
         string? BalancesRoot = null,
         long IssuedAt = 0,
         long ExpiresAt = 0,
-        string? Nonce = null);
+        string? Nonce = null,
+        long SlotHeight = 0,
+        string? PreviousId = null)
+    {
+        /// <summary>The slot names the block it is for (height and previous id).</summary>
+        public bool Bound => !string.IsNullOrEmpty(PreviousId);
+    }
 }
 
 
