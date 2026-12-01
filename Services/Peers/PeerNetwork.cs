@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Deltanium.Blocker.Services.Peers
 {
+    /// <summary>A peer Blocker: its key and the base URL to reach it (HTTPS, or a stand-in URL sent over DLTP/TCP).</summary>
     public sealed record PeerInfo(string PublicKey, string Endpoint);
 
     /// <summary>The other Blockers: the active ones Central lists (refreshed every 2 minutes) plus any PEERS given by hand.</summary>
@@ -59,7 +60,10 @@ namespace Deltanium.Blocker.Services.Peers
                 {
                     if (n.TryGetProperty("isActive", out var a) && a.ValueKind == JsonValueKind.False) continue;
                     var pk = n.TryGetProperty("publicKey", out var k) ? k.GetString() ?? "" : "";
-                    var ep = n.TryGetProperty("endpoint", out var e) ? (e.GetString() ?? "").Trim().TrimEnd('/') : "";
+                    var https = n.TryGetProperty("endpoint", out var e) ? e.GetString() : null;
+                    var tcp = n.TryGetProperty("tcpEndpoint", out var t) ? t.GetString() : null;
+                    // HTTPS when the peer has it, else its tcps:// endpoint over DLTP (the node proves its key).
+                    var ep = Deltanium.Blocker.Dltp.DltpAddress.Of(https, tcp, pk);
                     if (pk.Length > 0) peers.Add(new PeerInfo(pk, ep));
                 }
                 Set(peers);
@@ -220,7 +224,7 @@ namespace Deltanium.Blocker.Services.Peers
             _peers = peers;
             _acceptor = acceptor;
             _state = state;
-            _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            _http = http ?? new HttpClient(new Deltanium.Blocker.Dltp.DltpRoutingHandler()) { Timeout = TimeSpan.FromSeconds(30) };
             _log = log;
         }
 

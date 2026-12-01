@@ -38,9 +38,16 @@ public class LivePeerFollowTests(ITestOutputHelper output)
         await peers.RefreshAsync(force: true);
         var acceptor = new PeerBlockAcceptor(config, state, pool, new BlockValidator(config, NullLogger<BlockValidator>.Instance, ledger), rules, peers);
         var sync = new PeerSyncService(peers, acceptor, state, http);
+        output.WriteLine($"peer {peer}");
 
-        var added = await sync.CatchUpFromAsync(peer.TrimEnd('/'));
-        var tip = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync($"{peer.TrimEnd('/')}/api/chain/tip")).RootElement;
+        // A tcps:// peer (LIVE_PEER_KEY = its registered key) is followed over DLTP, the way a TCP-only Blocker is.
+        var baseUrl = peer.StartsWith("tcps://")
+            ? Deltanium.Blocker.Dltp.DltpAddress.Of(null, peer, Environment.GetEnvironmentVariable("LIVE_PEER_KEY"))
+            : peer.TrimEnd('/');
+        if (peer.StartsWith("tcps://")) sync = new PeerSyncService(peers, acceptor, state);   // DLTP-routing client
+        var added = await sync.CatchUpFromAsync(baseUrl);
+        var tipClient = new HttpClient(new Deltanium.Blocker.Dltp.DltpRoutingHandler());
+        var tip = System.Text.Json.JsonDocument.Parse(await tipClient.GetStringAsync($"{baseUrl}/api/chain/tip")).RootElement;
         output.WriteLine($"followed {added} blocks; strict since {acceptor.StrictSince:o}; " +
                          $"local tip {state.Height} {state.LatestBlockId}; peer tip {tip.GetProperty("height")} {tip.GetProperty("id")}; " +
                          $"blocks with a Central slot: {state.Chain.Count(b => b.SlotNonce.Length > 0)}; " +
