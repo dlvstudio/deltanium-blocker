@@ -300,6 +300,11 @@ try
     Log.Information("CORS AllowedOrigins: {Origins}", string.Join(", ", corsOrigins));
     builder.Services.AddEndpointsApiExplorer();
 
+    // Per-client limits on the public API (POST /api/chain/blocks, tx submits, reads); this host's own services are not limited.
+    var rateLimited = ClientRateLimits.Enabled(Environment.GetEnvironmentVariable);
+    if (rateLimited)
+        builder.Services.AddClientRateLimits(ClientRateLimits.WithOverrides(BlockerRateLimits.Rules, Environment.GetEnvironmentVariable));
+
     var app = builder.Build();
 
     if (string.Equals(storageProvider, "MySql", StringComparison.OrdinalIgnoreCase))
@@ -319,6 +324,7 @@ try
     app.UseSerilogRequestLogging();
     app.UseMiddleware<ExceptionHandlingMiddleware>();
     app.UseCors();
+    if (rateLimited) app.UseRateLimiter();
     app.UseAuthorization();
     app.MapControllers();
     app.MapGet("/health", () => Results.Ok(new { status = "ok" }));

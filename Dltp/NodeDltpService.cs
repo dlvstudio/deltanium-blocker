@@ -153,7 +153,7 @@ public class NodeDltpService : BackgroundService
                 if (req == null) break;
                 var res = string.Equals(req.Method, "HELLO", StringComparison.OrdinalIgnoreCase)
                     ? Hello(req)
-                    : await ForwardAsync(req, port, stop);
+                    : await ForwardAsync(req, port, ClientIp(client), stop);
                 await Wire.WriteFrameAsync(ssl, res, stop);
             }
         }
@@ -178,7 +178,11 @@ public class NodeDltpService : BackgroundService
         };
     }
 
-    private async Task<DltpResponse> ForwardAsync(DltpRequest req, int port, CancellationToken ct)
+    /// <summary>The caller's IP, for this node's per-client rate limits (the forwarded request comes from this host).</summary>
+    private static string ClientIp(TcpClient c) =>
+        (c.Client.RemoteEndPoint as System.Net.IPEndPoint)?.Address is { } a ? (a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a).ToString() : "";
+
+    private async Task<DltpResponse> ForwardAsync(DltpRequest req, int port, string clientIp, CancellationToken ct)
     {
         var upstream = Upstream();
         if (upstream == null) return Error(req, 503, "Node HTTP address unknown (set Dltp:Upstream)");
@@ -196,6 +200,9 @@ public class NodeDltpService : BackgroundService
             msg.Headers.Remove("X-Dltp-Authority");
             msg.Headers.TryAddWithoutValidation("X-Dltp-Authority",
                 req.Headers.TryGetValue("Host", out var h) && !string.IsNullOrWhiteSpace(h) ? h : $"localhost:{port}");
+            // Who is calling: set here, never taken from the caller.
+            msg.Headers.Remove("X-Dltp-Client");
+            if (clientIp != "") msg.Headers.TryAddWithoutValidation("X-Dltp-Client", clientIp);
 
             using var res = await _http.SendAsync(msg, ct);
             var bytes = await res.Content.ReadAsByteArrayAsync(ct);
