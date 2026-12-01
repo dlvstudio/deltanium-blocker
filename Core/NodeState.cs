@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Deltanium.Blocker.Data;
 
@@ -18,6 +19,21 @@ namespace Deltanium.Blocker.Core
         {
             _store = store ?? new JsonBlockStore();
             LoadBlocks();
+        }
+
+        /// <summary>
+        /// Appends <paramref name="block"/> only if <paramref name="check"/> passes, both under the chain lock, so a block
+        /// from a peer and this node's own block never both land on the same height.
+        /// </summary>
+        public bool TryAppend(Block block, Func<bool> check)
+        {
+            lock (_lock)
+            {
+                if (!check()) return false;
+                _chain.Add(block);
+                _store.Append(block, _chain);
+                return true;
+            }
         }
 
         public void AddBlock(Block block)

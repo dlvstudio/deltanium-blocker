@@ -31,6 +31,23 @@ namespace Deltanium.Blocker.Core
         public long StateSeq { get; init; }
         public string StateRoot { get; init; } = string.Empty;
 
+        /// <summary>
+        /// The block slot Central granted for this block (issued/expires/nonce). With <see cref="CentralAuthorizationSignature"/>
+        /// any Blocker can check Central really gave the creator this slot. Empty on blocks made before peers synced.
+        /// </summary>
+        public long SlotIssuedAt { get; init; }
+        public long SlotExpiresAt { get; init; }
+        public string SlotNonce { get; init; } = string.Empty;
+
+        /// <summary>The string Central signed for this block's slot (same as Central's BlockSlotSignString).</summary>
+        public static string SlotMessage(Block b)
+        {
+            var s = $"BLOCK_SLOT|{b.CreatorPublicKey}|{b.SlotIssuedAt}|{b.SlotExpiresAt}|{b.SlotNonce}|True";
+            if (!string.IsNullOrEmpty(b.LedgerRoot))
+                s += $"|{b.LedgerAnchorSeq}|{b.LedgerRoot}|{b.BalancesRoot}";
+            return s;
+        }
+
         /// <summary>Preimage of the block id. Anchor fields are appended only when present (pre-anchor blocks keep their ids).</summary>
         public static string IdPayload(Block b)
         {
@@ -39,6 +56,8 @@ namespace Deltanium.Blocker.Core
                 s += $":{b.LedgerAnchorSeq}:{b.LedgerRoot}:{b.BalancesRoot}";
             if (!string.IsNullOrEmpty(b.StateRoot))
                 s += $":state:{b.StateSeq}:{b.StateRoot}";
+            if (!string.IsNullOrEmpty(b.SlotNonce))
+                s += $":slot:{b.SlotIssuedAt}:{b.SlotExpiresAt}:{b.SlotNonce}:{b.CentralAuthorizationSignature}";
             return s;
         }
 

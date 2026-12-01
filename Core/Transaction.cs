@@ -43,6 +43,10 @@ namespace Deltanium.Blocker.Core
         public string Signature { get; init; } = string.Empty;
         /// <summary>Signed build versions of the components that handled this tx (api, store, blocker). Empty on older txs.</summary>
         public List<VersionAttestation> Versions { get; init; } = new();
+        /// <summary>The message <see cref="Signature"/> signs, kept so any Blocker can check the tx again. Empty on older txs.</summary>
+        public string SignPayload { get; init; } = string.Empty;
+        /// <summary>Super Admin's signature over <see cref="SignPayload"/> (TopUp). Empty otherwise.</summary>
+        public string? SuperAdminSignature { get; init; }
     }
 }
 

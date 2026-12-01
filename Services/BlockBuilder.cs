@@ -57,7 +57,10 @@ namespace Deltanium.Blocker.Services
                 Version = string.IsNullOrWhiteSpace(_config.BlockVersion) ? "1.0.0" : _config.BlockVersion.Trim(),
                 LedgerAnchorSeq = auth.LedgerAnchorSeq,
                 LedgerRoot = auth.LedgerRoot ?? string.Empty,
-                BalancesRoot = auth.BalancesRoot ?? string.Empty
+                BalancesRoot = auth.BalancesRoot ?? string.Empty,
+                SlotIssuedAt = auth.IssuedAt,
+                SlotExpiresAt = auth.ExpiresAt,
+                SlotNonce = auth.Nonce ?? string.Empty
             };
 
             if (_ledger != null)
@@ -103,7 +106,10 @@ namespace Deltanium.Blocker.Services
         string CentralPublicKey,
         long LedgerAnchorSeq = 0,
         string? LedgerRoot = null,
-        string? BalancesRoot = null);
+        string? BalancesRoot = null,
+        long IssuedAt = 0,
+        long ExpiresAt = 0,
+        string? Nonce = null);
 }
 
 

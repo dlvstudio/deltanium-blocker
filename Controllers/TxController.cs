@@ -203,7 +203,9 @@ namespace Deltanium.Blocker.Controllers
                 Timestamp = timestamp,
                 Fee = feeDecimal,
                 Signature = req.Signature,
-                Versions = versions
+                Versions = versions,
+                SignPayload = req.SignPayload ?? string.Empty,
+                SuperAdminSignature = req.SuperAdminSignature
             };
 
             if (hold)

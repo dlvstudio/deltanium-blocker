@@ -79,7 +79,7 @@ namespace Deltanium.Blocker.Services
                     return null;
                 }
                 return new CentralAuthorization(response.Signature, response.CentralPublicKey ?? string.Empty,
-                    p.LedgerAnchorSeq, p.LedgerRoot, p.BalancesRoot);
+                    p.LedgerAnchorSeq, p.LedgerRoot, p.BalancesRoot, p.IssuedAt, p.ExpiresAt, p.Nonce);
             }
             catch (Exception ex)
             {

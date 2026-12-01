@@ -267,7 +267,25 @@ try
             provider.GetRequiredService<TransactionPool>(),
             builder.Configuration["Ledger:BalanceCheck"],
             provider.GetRequiredService<ILogger<Deltanium.Blocker.Services.Ledger.BalanceCheckService>>()));
-    builder.Services.AddSingleton<NodeHost>();
+    builder.Services.AddSingleton<Deltanium.Blocker.Services.Peers.PeerDirectory>(provider =>
+        new Deltanium.Blocker.Services.Peers.PeerDirectory(config, log: provider.GetRequiredService<ILogger<Deltanium.Blocker.Services.Peers.PeerDirectory>>()));
+    builder.Services.AddSingleton<Deltanium.Blocker.Services.Peers.PeerBlockAcceptor>(provider =>
+        new Deltanium.Blocker.Services.Peers.PeerBlockAcceptor(config, provider.GetRequiredService<NodeState>(),
+            provider.GetRequiredService<TransactionPool>(), provider.GetRequiredService<BlockValidator>(),
+            provider.GetRequiredService<TransactionValidationService>(),
+            provider.GetRequiredService<Deltanium.Blocker.Services.Peers.PeerDirectory>(),
+            provider.GetRequiredService<ILogger<Deltanium.Blocker.Services.Peers.PeerBlockAcceptor>>()));
+    builder.Services.AddSingleton<Deltanium.Blocker.Services.Peers.PeerSyncService>(provider =>
+        new Deltanium.Blocker.Services.Peers.PeerSyncService(provider.GetRequiredService<Deltanium.Blocker.Services.Peers.PeerDirectory>(),
+            provider.GetRequiredService<Deltanium.Blocker.Services.Peers.PeerBlockAcceptor>(), provider.GetRequiredService<NodeState>(),
+            log: provider.GetRequiredService<ILogger<Deltanium.Blocker.Services.Peers.PeerSyncService>>()));
+    builder.Services.AddHostedService(provider => provider.GetRequiredService<Deltanium.Blocker.Services.Peers.PeerSyncService>());
+    builder.Services.AddSingleton<NodeHost>(provider =>
+    {
+        var host = ActivatorUtilities.CreateInstance<NodeHost>(provider);
+        host.PeerSync = provider.GetRequiredService<Deltanium.Blocker.Services.Peers.PeerSyncService>();
+        return host;
+    });
 
     Log.Information("Starting Deltanium Block Creator node (MVP)...");
 

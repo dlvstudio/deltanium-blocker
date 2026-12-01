@@ -547,6 +547,55 @@ namespace Deltanium.Blocker.Services.Utils
             return true;
         }
 
+        /// <summary>
+        /// Checks a tx again as it stands in a block another Blocker made: the same rules as at submission, from what the
+        /// block carries (data, signature, signed payload). Txs older than <paramref name="strictSince"/> were accepted
+        /// under the rules of their time and may lack a stored payload; their failures are only logged.
+        /// </summary>
+        public bool RevalidateInBlock(Transaction tx, DateTime strictSince, out string error)
+        {
+            error = string.Empty;
+            var strict = DateTimeOffset.FromUnixTimeSeconds(Math.Max(0, tx.Timestamp)).UtcDateTime >= strictSince;
+            var ok = Revalidate(tx, out error);
+            if (ok || strict) return ok;
+            _logger.LogInformation("Historical tx {TxId} ({Type}) kept as accepted: {Error}", tx.Id, tx.Type, error);
+            error = string.Empty;
+            return true;
+        }
+
+        private bool Revalidate(Transaction tx, out string error)
+        {
+            error = string.Empty;
+            var data = JsonSerializer.SerializeToElement(tx.Data ?? new Dictionary<string, object>());
+            var payload = tx.SignPayload ?? string.Empty;
+            string Str(string name) => data.ValueKind == JsonValueKind.Object && data.TryGetProperty(name, out var v)
+                ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText()) : "";
+            long Num(string name) => long.TryParse(Str(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : -1;
+            switch (tx.Type)
+            {
+                case TransactionType.LedgerRows:
+                    if (payload.Length == 0)
+                        payload = LedgerRowsSignPayload(tx.Id, tx.Timestamp, Num("anchorSeq"), Num("part"), Num("parts"), Str("rows"));
+                    return ValidateLedgerRows(Req(tx, data, payload), out error);
+                case TransactionType.StorageTerm:
+                    if (payload.Length == 0) payload = StorageTermSignPayload(tx.Id, tx.Timestamp, Str("terms"));
+                    return ValidateStorageTerm(Req(tx, data, payload), out error);
+                case TransactionType.StorageOperation:
+                    return ValidateStorageOperation(Req(tx, data, payload), out error);
+                case TransactionType.TopUp:
+                    if (payload.Length == 0) { error = "TopUp without its signed payload"; return false; }
+                    return ValidateTopUp(Req(tx, data, payload), out error);
+                default:
+                    if (payload.Length == 0) { error = $"{tx.Type} without its signed payload"; return false; }
+                    if (!SignatureVerifier.Verify(tx.From, payload, tx.Signature)) { error = "invalid sender signature"; return false; }
+                    return true;
+            }
+        }
+
+        private static BlockerTxRequest Req(Transaction tx, JsonElement data, string payload) =>
+            new(tx.Id, tx.Type.ToString(), tx.From, tx.To, data, tx.Timestamp,
+                tx.Fee.ToString("F10", CultureInfo.InvariantCulture), tx.Signature, payload, tx.SuperAdminSignature);
+
         public bool VerifyDecision(DecisionResponse response, string expectedTxId, string blockerPubKey)
         {
             var payload = response.Decision;

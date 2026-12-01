@@ -18,6 +18,8 @@ namespace Deltanium.Blocker.Services
         private readonly CancellationTokenSource _cts = new();
         private readonly ILogger<NodeHost> _logger;
         private readonly Ledger.BalanceCheckService? _balances;
+        /// <summary>Pushes each block this node makes to the other Blockers (null: no peers).</summary>
+        public Peers.PeerSyncService? PeerSync { get; set; }
         private DateTime _lastDeferredCheck = DateTime.MinValue;
 
         public NodeHost(
@@ -90,10 +92,11 @@ namespace Deltanium.Blocker.Services
                         var block = _builder.BuildBlock(auth);
                         _logger.LogInformation($"[BLOCK] Created block {block.Id} height={block.Height} txs={block.Transactions.Count}");
 
-                        // Validate locally before append
-                        if (_validator.Validate(block, _state, out var reason))
+                        // Validate locally before append (under the chain lock: a peer's block may have just landed)
+                        var reason = string.Empty;
+                        if (_state.TryAppend(block, () => _validator.Validate(block, _state, out reason)))
                         {
-                            _state.AddBlock(block);
+                            PeerSync?.Announce(block);
                             _pool.Remove(block.Transactions.Select(t => t.Id));
                             _logger.LogInformation($"[BLOCK] Accepted block {block.Id}");
                             _pool.DeferredAwaitingAnchor = false;
