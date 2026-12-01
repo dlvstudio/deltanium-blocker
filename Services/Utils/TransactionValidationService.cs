@@ -34,6 +34,23 @@ namespace Deltanium.Blocker.Services.Utils
         /// <summary>Signature already paid for another window? (set from the chain ledger; null skips the replay check)</summary>
         public Func<string, long, bool>? LedgerAuthUsedBefore { get; set; }
 
+        /// <summary>
+        /// The chain around a window (balances before it, TopUps, block creators, held redemptions), given the window and
+        /// txs that come before it but are not in the chain yet (earlier txs of the same block). Null: system-account
+        /// rules are not checked (tests that only cover user signatures).
+        /// </summary>
+        public Func<long, IEnumerable<Transaction>, Ledger.LedgerContext>? LedgerContextFor { get; set; }
+
+        /// <summary>
+        /// LEDGER_SYSTEM_SINCE: from when D leaving a system account (issuance, fund, ops, pools, redemption hold) must be
+        /// backed on chain, and no account may go below zero. Earlier rows are history.
+        /// </summary>
+        public DateTime? LedgerSystemSince { get; set; } =
+            DateTime.TryParse(Environment.GetEnvironmentVariable("LEDGER_SYSTEM_SINCE") ?? "2026-12-01T04:00:00Z",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var sys)
+                ? sys : null;
+
         public TransactionValidationService(
             ILogger<TransactionValidationService> logger,
             string? trustedCentralPublicKey = null,
@@ -470,7 +487,9 @@ namespace Deltanium.Blocker.Services.Utils
 
         /// <summary>LedgerRows: from Central, signed over a payload that binds the window, the part and every row.
         /// Whether the rows are Central's real ledger is checked later against the anchor in the chain.</summary>
-        public bool ValidateLedgerRows(BlockerTxRequest req, out string error)
+        public bool ValidateLedgerRows(BlockerTxRequest req, out string error) => ValidateLedgerRows(req, out error, null);
+
+        public bool ValidateLedgerRows(BlockerTxRequest req, out string error, IEnumerable<Transaction>? earlierInBlock)
         {
             error = string.Empty;
             if (string.IsNullOrWhiteSpace(_trustedCentralPublicKey))
@@ -528,6 +547,9 @@ namespace Deltanium.Blocker.Services.Utils
                 {
                     var authErr = Ledger.LedgerRowAuth.Check(list, LedgerAuthSince,
                         LedgerAuthUsedBefore == null ? null : sig => LedgerAuthUsedBefore(sig, seq));
+                    if (authErr == null && LedgerContextFor != null)
+                        authErr = Ledger.LedgerSystemRules.Check(list, LedgerSystemSince,
+                            LedgerContextFor(seq, earlierInBlock ?? Array.Empty<Transaction>()));
                     if (authErr != null)
                     {
                         if (LedgerAuthMode == "enforce")
@@ -552,18 +574,19 @@ namespace Deltanium.Blocker.Services.Utils
         /// block carries (data, signature, signed payload). Txs older than <paramref name="strictSince"/> were accepted
         /// under the rules of their time and may lack a stored payload; their failures are only logged.
         /// </summary>
-        public bool RevalidateInBlock(Transaction tx, DateTime strictSince, out string error)
+        public bool RevalidateInBlock(Transaction tx, DateTime strictSince, out string error,
+            IReadOnlyList<Transaction>? earlierInBlock = null)
         {
             error = string.Empty;
             var strict = DateTimeOffset.FromUnixTimeSeconds(Math.Max(0, tx.Timestamp)).UtcDateTime >= strictSince;
-            var ok = Revalidate(tx, out error);
+            var ok = Revalidate(tx, out error, earlierInBlock);
             if (ok || strict) return ok;
             _logger.LogInformation("Historical tx {TxId} ({Type}) kept as accepted: {Error}", tx.Id, tx.Type, error);
             error = string.Empty;
             return true;
         }
 
-        private bool Revalidate(Transaction tx, out string error)
+        private bool Revalidate(Transaction tx, out string error, IReadOnlyList<Transaction>? earlierInBlock)
         {
             error = string.Empty;
             var data = JsonSerializer.SerializeToElement(tx.Data ?? new Dictionary<string, object>());
@@ -576,7 +599,7 @@ namespace Deltanium.Blocker.Services.Utils
                 case TransactionType.LedgerRows:
                     if (payload.Length == 0)
                         payload = LedgerRowsSignPayload(tx.Id, tx.Timestamp, Num("anchorSeq"), Num("part"), Num("parts"), Str("rows"));
-                    return ValidateLedgerRows(Req(tx, data, payload), out error);
+                    return ValidateLedgerRows(Req(tx, data, payload), out error, earlierInBlock);
                 case TransactionType.StorageTerm:
                     if (payload.Length == 0) payload = StorageTermSignPayload(tx.Id, tx.Timestamp, Str("terms"));
                     return ValidateStorageTerm(Req(tx, data, payload), out error);

@@ -34,6 +34,10 @@ public class LivePeerFollowTests(ITestOutputHelper output)
         var ledger = new Deltanium.Blocker.Services.Ledger.ChainLedgerService(state);
         var rules = new TransactionValidationService(NullLogger<TransactionValidationService>.Instance, key);
         rules.LedgerAuthUsedBefore = (sig, seq) => ledger.Snapshot().AuthUsedBefore(sig, seq);
+        var superAdmin = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync($"{centralUrl}/api/explorer/keys"))
+            .RootElement.GetProperty("superAdmin").GetProperty("publicKey").GetString();
+        rules.LedgerContextFor = (seq, earlier) => Deltanium.Blocker.Services.Ledger.LedgerContexts.From(
+            ledger.Snapshot(), state.Chain, pool.Snapshot(), earlier, seq, superAdmin);
         var peers = new PeerDirectory(config, http, extraEndpoints: Array.Empty<string>());
         await peers.RefreshAsync(force: true);
         var acceptor = new PeerBlockAcceptor(config, state, pool, new BlockValidator(config, NullLogger<BlockValidator>.Instance, ledger), rules, peers);
@@ -51,7 +55,7 @@ public class LivePeerFollowTests(ITestOutputHelper output)
         output.WriteLine($"followed {added} blocks; strict since {acceptor.StrictSince:o}; " +
                          $"local tip {state.Height} {state.LatestBlockId}; peer tip {tip.GetProperty("height")} {tip.GetProperty("id")}; " +
                          $"blocks with a Central slot: {state.Chain.Count(b => b.SlotNonce.Length > 0)}; " +
-                         $"ledger windows applied: {ledger.Snapshot().AppliedSeq}");
+                         $"ledger windows applied: {ledger.Snapshot().AppliedSeq}; system rules since {rules.LedgerSystemSince:o}");
         state.Height.Should().BeGreaterThanOrEqualTo(tip.GetProperty("height").GetInt64() - 1);
     }
 }

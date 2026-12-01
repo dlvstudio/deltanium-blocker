@@ -255,6 +255,10 @@ try
             config.SuperAdminPublicKey);
         var chainLedger = provider.GetRequiredService<Deltanium.Blocker.Services.Ledger.ChainLedgerService>();
         v.LedgerAuthUsedBefore = (sig, seq) => chainLedger.Snapshot().AuthUsedBefore(sig, seq);
+        var nodeState = provider.GetRequiredService<NodeState>();
+        var mempool = provider.GetRequiredService<TransactionPool>();
+        v.LedgerContextFor = (seq, earlier) => Deltanium.Blocker.Services.Ledger.LedgerContexts.From(
+            chainLedger.Snapshot(), nodeState.Chain, mempool.Snapshot(), earlier, seq, config.SuperAdminPublicKey);
         return v;
     });
     builder.Services.AddSingleton<MetricsService>();

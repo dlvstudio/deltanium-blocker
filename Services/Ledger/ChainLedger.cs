@@ -51,6 +51,8 @@ namespace Deltanium.Blocker.Services.Ledger
         private readonly Dictionary<long, string> _windowLedgerRoot = new();
         private readonly List<Check> _checks = new();
         private readonly Dictionary<string, long> _usedAuth = new(StringComparer.Ordinal); // signature -> window
+        private readonly HashSet<string> _usedTopUps = new(StringComparer.Ordinal);       // TopUp tx ids already credited
+        private readonly Dictionary<string, (string From, decimal Amount)> _redeemHolds = new(StringComparer.Ordinal);
 
 
         public long AppliedSeq { get; private set; }
@@ -60,6 +62,29 @@ namespace Deltanium.Blocker.Services.Ledger
         /// <summary>Did this user signature already pay for rows of another applied window? (a second use is a replay;
         /// the same window published again is not)</summary>
         public bool AuthUsedBefore(string signature, long seq) => _usedAuth.TryGetValue(signature, out var s) && s != seq;
+        /// <summary>Was this TopUp already credited in an applied window?</summary>
+        public bool TopUpUsed(string txId) => _usedTopUps.Contains(txId);
+        /// <summary>Who asked for this redemption and how much is held for it (from its redeem:hold row).</summary>
+        public (string From, decimal Amount)? RedeemHold(string refId) => _redeemHolds.TryGetValue(refId, out var h) ? h : null;
+
+        /// <summary>
+        /// A copy with the given pending LedgerRows (mempool, or earlier txs of the same block) applied for every window
+        /// before <paramref name="seq"/>. Its balances are those just before window <paramref name="seq"/> when
+        /// <see cref="AppliedSeq"/> == seq - 1; otherwise a window in between is missing and they are unknown.
+        /// </summary>
+        public ChainLedger Before(long seq, IEnumerable<Transaction> pending)
+        {
+            var c = Clone();
+            foreach (var tx in pending.Where(t => t.Type == TransactionType.LedgerRows))
+            {
+                if (!TryReadPart(tx, out var s, out var part, out var parts, out var rows) || s <= c.AppliedSeq || s >= seq) continue;
+                if (!c._parts.TryGetValue(s, out var got)) c._parts[s] = got = new SortedDictionary<int, List<Row>>();
+                if (!got.ContainsKey(part)) got[part] = rows;
+                c._partCount[s] = parts;
+            }
+            c.ApplyReady(c.ProcessedHeight, seq - 1);
+            return c;
+        }
         /// <summary>Windows seen on chain but not applied yet (a part or an earlier window is missing).</summary>
         public IEnumerable<long> WaitingSeqs => _parts.Keys.Where(s => s > AppliedSeq).OrderBy(s => s);
 
@@ -100,14 +125,22 @@ namespace Deltanium.Blocker.Services.Ledger
                 if (!got.ContainsKey(part)) got[part] = rows; // first copy wins
                 _partCount[seq] = parts;
             }
-            while (_parts.TryGetValue(AppliedSeq + 1, out var next) && _partCount.TryGetValue(AppliedSeq + 1, out var n) && next.Count == n)
+            ApplyReady(block.Height, long.MaxValue);
+        }
+
+        /// <summary>Apply every complete window in order, up to <paramref name="maxSeq"/>.</summary>
+        private void ApplyReady(long height, long maxSeq)
+        {
+            while (AppliedSeq < maxSeq && _parts.TryGetValue(AppliedSeq + 1, out var next) &&
+                   _partCount.TryGetValue(AppliedSeq + 1, out var n) && next.Count == n)
             {
                 var seq = AppliedSeq + 1;
                 var rows = next.Values.SelectMany(r => r).ToList();
                 foreach (var r in rows) Move(r);
                 foreach (var r in rows) if (!string.IsNullOrEmpty(r.Auth?.Signature)) _usedAuth.TryAdd(r.Auth!.Signature, seq);
+                foreach (var r in rows) Remember(r);
                 _windowLedgerRoot[seq] = LedgerMerkle.Root(rows.Select(RowLeaf));
-                var check = new Check { Seq = seq, Rows = rows.Count, AppliedAtHeight = block.Height, RootAfter = StateRoot };
+                var check = new Check { Seq = seq, Rows = rows.Count, AppliedAtHeight = height, RootAfter = StateRoot };
                 Verify(check);
                 _checks.Add(check);
                 _parts.Remove(seq);
@@ -120,6 +153,14 @@ namespace Deltanium.Blocker.Services.Ledger
             if (!_anchors.TryGetValue(c.Seq, out var a)) return;
             c.LedgerRootOk = _windowLedgerRoot.TryGetValue(c.Seq, out var lr) && string.Equals(lr, a.LedgerRoot, StringComparison.OrdinalIgnoreCase);
             c.BalancesRootOk = string.Equals(c.RootAfter, a.BalancesRoot, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void Remember(Row r)
+        {
+            if (r.Kind == "topup" && !string.IsNullOrEmpty(r.RefId)) _usedTopUps.Add(r.RefId);
+            if (r.Kind == "redeem:hold" && !string.IsNullOrEmpty(r.RefId) && !string.IsNullOrEmpty(r.From) &&
+                decimal.TryParse(r.Amount, NumberStyles.Number, CultureInfo.InvariantCulture, out var a))
+                _redeemHolds[r.RefId] = (r.From, a);
         }
 
         private void Move(Row r)
@@ -144,6 +185,8 @@ namespace Deltanium.Blocker.Services.Ledger
             foreach (var kv in _partCount) c._partCount[kv.Key] = kv.Value;
             foreach (var kv in _windowLedgerRoot) c._windowLedgerRoot[kv.Key] = kv.Value;
             foreach (var kv in _usedAuth) c._usedAuth[kv.Key] = kv.Value;
+            foreach (var t in _usedTopUps) c._usedTopUps.Add(t);
+            foreach (var kv in _redeemHolds) c._redeemHolds[kv.Key] = kv.Value;
             foreach (var x in _checks) c._checks.Add(new Check
             {
                 Seq = x.Seq, Rows = x.Rows, AppliedAtHeight = x.AppliedAtHeight, RootAfter = x.RootAfter,

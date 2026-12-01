@@ -187,10 +187,12 @@ namespace Deltanium.Blocker.Services.Peers
             if (!_validator.Validate(b, _state, out var reason)) return (PeerBlockVerdict.Invalid, reason);
 
             var seen = new HashSet<string>(chain.SelectMany(x => x.Transactions).Select(t => t.Id), StringComparer.Ordinal);
-            foreach (var tx in b.Transactions)
+            for (var i = 0; i < b.Transactions.Count; i++)
             {
+                var tx = b.Transactions[i];
                 if (!seen.Add(tx.Id)) return (PeerBlockVerdict.Invalid, $"tx {tx.Id} is already in the chain");
-                if (!_txRules.RevalidateInBlock(tx, StrictSince, out var err)) return (PeerBlockVerdict.Invalid, $"tx {tx.Id}: {err}");
+                if (!_txRules.RevalidateInBlock(tx, StrictSince, out var err, b.Transactions.Take(i).ToList()))
+                    return (PeerBlockVerdict.Invalid, $"tx {tx.Id}: {err}");
             }
             return (PeerBlockVerdict.Accepted, "");
         }
