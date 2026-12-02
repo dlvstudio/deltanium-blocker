@@ -28,7 +28,12 @@ namespace Deltanium.Blocker.Core
         /// SignPayload = LEDGERROWS|id|timestamp|anchorSeq|part|parts|sha256hex(rows), signed by Central. Blockers
         /// replay them into balances and check them against the anchor's LedgerRoot and BalancesRoot.
         /// </summary>
-        LedgerRows
+        LedgerRows,
+        /// <summary>
+        /// A key sets its public profile (name, bio, avatar file id, birth date if it chooses): the user's own signed
+        /// request to Central's /api/tx/submit, carried in data.auth like value moves. Public and permanent on chain.
+        /// </summary>
+        ProfileUpdate
     }
 
     public record Transaction

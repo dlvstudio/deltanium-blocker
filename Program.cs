@@ -239,6 +239,7 @@ try
         new NodeState(provider.GetRequiredService<IBlockStore>()));
     builder.Services.AddSingleton<CentralCoordinatorClient>(provider =>
         new CentralCoordinatorClient(config, provider.GetRequiredService<ILogger<CentralCoordinatorClient>>()));
+    builder.Services.AddSingleton(provider => new Deltanium.Blocker.Services.Social.SocialIndexService(provider.GetRequiredService<NodeState>()));
     builder.Services.AddSingleton<Deltanium.Blocker.Services.Ledger.ChainLedgerService>(provider =>
         new Deltanium.Blocker.Services.Ledger.ChainLedgerService(provider.GetRequiredService<NodeState>()));
     builder.Services.AddSingleton<BlockValidator>(provider =>

@@ -608,6 +608,10 @@ namespace Deltanium.Blocker.Services.Utils
                 case TransactionType.TopUp:
                     if (payload.Length == 0) { error = "TopUp without its signed payload"; return false; }
                     return ValidateTopUp(Req(tx, data, payload), out error);
+                case TransactionType.ProfileUpdate:
+                case TransactionType.Follow:
+                case TransactionType.Unfollow:
+                    return Social.SocialTx.TryRead(tx.Id, tx.Type, tx.From, data, payload, tx.Signature, out _, out error);
                 default:
                     if (payload.Length == 0) { error = $"{tx.Type} without its signed payload"; return false; }
                     if (!SignatureVerifier.Verify(tx.From, payload, tx.Signature)) { error = "invalid sender signature"; return false; }
