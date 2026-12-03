@@ -17,7 +17,8 @@ namespace Deltanium.Blocker.Services.Ledger
         [property: JsonPropertyName("path")] string Path,
         [property: JsonPropertyName("timestamp")] string Timestamp,
         [property: JsonPropertyName("body")] string Body,
-        [property: JsonPropertyName("signature")] string Signature);
+        [property: JsonPropertyName("signature")] string Signature,
+        [property: JsonPropertyName("pqSignature")] string? PqSignature = null);
 
     /// <summary>
     /// Every debit of a user's D must carry that user's own signature, and the signed request must name exactly what
@@ -62,7 +63,8 @@ namespace Deltanium.Blocker.Services.Ledger
         /// Checks every user debit in <paramref name="rows"/>. <paramref name="used"/> says whether a signature already
         /// paid for rows in an earlier window (a replay). Returns null when all is well, else the first problem.
         /// </summary>
-        public static string? Check(IReadOnlyList<ChainLedger.Row> rows, DateTime? since, Func<string, bool>? used = null)
+        public static string? Check(IReadOnlyList<ChainLedger.Row> rows, DateTime? since, Func<string, bool>? used = null,
+            Func<string, DsaBinding?>? dsaBinding = null)
         {
             var debits = rows.Where(r => Owner(r.From) != null && !Exempt(r, since) && Amount(r) > 0).ToList();
             foreach (var r in debits)
@@ -75,8 +77,11 @@ namespace Deltanium.Blocker.Services.Ledger
                 var a = g.First().Auth!;
                 if (g.Any(r => r.Auth != a && (r.Auth!.Body != a.Body || r.Auth.Path != a.Path || r.Auth.Timestamp != a.Timestamp)))
                     return $"rows signed with one signature carry different requests ({g.First().Id})";
-                if (!SignatureVerifier.Verify(owner, BalanceCheckService.SignedMessage(a.Method, a.Path, a.Timestamp, a.Body), a.Signature))
+                var message = BalanceCheckService.SignedMessage(a.Method, a.Path, a.Timestamp, a.Body);
+                if (!SignatureVerifier.Verify(owner, message, a.Signature))
                     return $"row {g.First().Id}: the signature is not {Short(owner)}'s over the carried request";
+                if (dsaBinding != null && PqBinding.Check(dsaBinding(owner), message, a.Timestamp, a.PqSignature) is { } pqErr)
+                    return $"row {g.First().Id}: {pqErr}";
                 if (used != null && used(a.Signature))
                     return $"row {g.First().Id}: this signature already paid for earlier rows (replay)";
                 var err = Matches(owner, a, g.ToList());

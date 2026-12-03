@@ -120,7 +120,7 @@ namespace Deltanium.Blocker.Controllers
             else if (Services.Social.SocialTx.IsSocial(txType))
             {
                 // Profiles and follows: the key's own signed request, content read from the signed body only.
-                if (!Services.Social.SocialTx.TryRead(req.Id, txType, req.From, req.Data, req.SignPayload ?? "", req.Signature, out _, out var error))
+                if (!_validationService.ValidateSocial(req.Id, txType, req.From, req.Data, req.SignPayload ?? "", req.Signature, out var error))
                 {
                     _logger.LogWarning("Invalid {Type} tx {TxId}: {Error}. Returning 400.", txType, req.Id, error);
                     _metrics.IncrementInvalid();
@@ -135,6 +135,13 @@ namespace Deltanium.Blocker.Controllers
                     _logger.LogWarning($"Invalid tx signature for tx {req.Id}. Returning 400.");
                     _metrics.IncrementInvalid();
                     return BadRequest(new { error = "Invalid tx signature" });
+                }
+                if (BalanceCheckService.ValueTypes.Contains(txType) &&
+                    !_validationService.ValidateValuePq(req.Id, req.From, req.Data, out var pqError))
+                {
+                    _logger.LogWarning("Value tx {TxId} rejected: {Error}", req.Id, pqError);
+                    _metrics.IncrementInvalid();
+                    return BadRequest(new { error = pqError });
                 }
             }
 

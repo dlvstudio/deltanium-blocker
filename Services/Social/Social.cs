@@ -13,11 +13,15 @@ namespace Deltanium.Blocker.Services.Social
 {
     /// <summary>A key's public profile, as it last set it on chain. [Kem] is the key's ML-KEM-1024 encapsulation key
     /// (base64, 1568 bytes; ML-KEM-768 keys of 1184 bytes from before 2026-12-03 stay valid): senders use it with the secp256k1 key to wrap content keys so that a quantum computer
-    /// cannot unwrap them later. Once set it stays until a later ProfileUpdate names another one.</summary>
-    public sealed record SocialProfile(string? Name, string? Bio, string? Avatar, string? BirthDate, string? Kem = null);
+    /// cannot unwrap them later. Once set it stays until a later ProfileUpdate names another one.
+    /// [Dsa] is the key's ML-DSA-87 public key (base64, 2592 bytes): once bound, the key's requests need its ML-DSA
+    /// signature as well as its ECDSA one (<see cref="PqBinding"/>). It is bound once and cannot change.</summary>
+    public sealed record SocialProfile(string? Name, string? Bio, string? Avatar, string? BirthDate, string? Kem = null, string? Dsa = null);
 
-    /// <summary>What a Follow, Unfollow or ProfileUpdate tx says, read from the user's own signed request.</summary>
-    public sealed record SocialContent(TransactionType Type, string From, string? Target, SocialProfile? Profile);
+    /// <summary>What a Follow, Unfollow or ProfileUpdate tx says, read from the user's own signed request; [Message],
+    /// [Timestamp] and [PqSignature] are that request (for the ML-DSA check).</summary>
+    public sealed record SocialContent(TransactionType Type, string From, string? Target, SocialProfile? Profile,
+        string Message = "", string Timestamp = "", string? PqSignature = null);
 
     /// <summary>
     /// Profiles and follows live on chain, not at Central. Each is the user's own signed request to Central's
@@ -63,6 +67,7 @@ namespace Deltanium.Blocker.Services.Social
             { error = "missing data.auth (the user's signed request)"; return false; }
             string A(string n) => auth.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
             var (method, path, ts, body) = (A("method"), A("path"), A("timestamp"), A("body"));
+            var pqSignature = A("pqSignature") is { Length: > 0 } pq ? pq : null;
             if (method != "POST" || path != SubmitPath) { error = $"signed request is {method} {path}, not POST {SubmitPath}"; return false; }
             var message = BalanceCheckService.SignedMessage(method, path, ts, body);
             if (signPayload != message) { error = "signPayload is not the signed request"; return false; }
@@ -95,21 +100,29 @@ namespace Deltanium.Blocker.Services.Social
                 var d = O(b, "data");
                 var p = d is { } dd ? O(dd, "profile") : null;
                 if (p == null) { error = "a ProfileUpdate needs data.profile"; return false; }
-                var prof = new SocialProfile(Opt(S(p.Value, "name")), Opt(S(p.Value, "bio")), Opt(S(p.Value, "avatar")), Opt(S(p.Value, "birthDate")), Opt(S(p.Value, "kem")));
+                var prof = new SocialProfile(Opt(S(p.Value, "name")), Opt(S(p.Value, "bio")), Opt(S(p.Value, "avatar")), Opt(S(p.Value, "birthDate")), Opt(S(p.Value, "kem")),
+                    Opt(S(p.Value, "dsa")));
                 if (prof.Name?.Length > MaxName) { error = $"name is longer than {MaxName}"; return false; }
                 if (prof.Bio?.Length > MaxBio) { error = $"bio is longer than {MaxBio}"; return false; }
                 if (prof.Avatar?.Length > MaxAvatar) { error = $"avatar is longer than {MaxAvatar}"; return false; }
                 if (prof.BirthDate != null && !DateTime.TryParseExact(prof.BirthDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
                 { error = "birthDate must be yyyy-MM-dd"; return false; }
                 if (prof.Kem != null && CheckKem(prof.Kem) is { } kemError) { error = kemError; return false; }
-                content = new SocialContent(type, Key(from), null, prof);
+                if (prof.Dsa != null)
+                {
+                    if (PqSignature.CheckPublicKey(prof.Dsa) is { } dsaError) { error = dsaError; return false; }
+                    // Proof of possession: the request that names the ML-DSA key is signed with it.
+                    if (!PqSignature.Verify(prof.Dsa, message, pqSignature))
+                    { error = "the request that sets dsa must carry an ML-DSA signature by that key (auth.pqSignature)"; return false; }
+                }
+                content = new SocialContent(type, Key(from), null, prof, message, ts, pqSignature);
             }
             else
             {
                 var to = S(b, "to").Trim();
                 if (!IsPublicKey(to)) { error = "to must be a public key"; return false; }
                 if (SameKey(to, from)) { error = "a key cannot follow itself"; return false; }
-                content = new SocialContent(type, Key(from), Key(to), null);
+                content = new SocialContent(type, Key(from), Key(to), null, message, ts, pqSignature);
             }
             error = "";
             return true;
@@ -136,7 +149,9 @@ namespace Deltanium.Blocker.Services.Social
     /// <summary>Profiles and the follow graph, replayed from the chain (every Blocker has the same).</summary>
     public sealed class SocialIndex
     {
-        public sealed record ProfileEntry(string PublicKey, SocialProfile Profile, long Height, string TxId, long Timestamp, long FirstHeight);
+        /// <summary>[DsaBoundAt]: the signed timestamp of the request that first bound [Profile.Dsa] (0 when none).</summary>
+        public sealed record ProfileEntry(string PublicKey, SocialProfile Profile, long Height, string TxId, long Timestamp, long FirstHeight,
+            long DsaBoundAt = 0);
         public sealed record FollowEntry(string PublicKey, long Height, long Timestamp);
 
         private readonly Dictionary<string, ProfileEntry> _profiles = new(StringComparer.Ordinal);
@@ -161,7 +176,12 @@ namespace Deltanium.Blocker.Services.Social
                         var first = _profiles.TryGetValue(c.From, out var prev) ? prev.FirstHeight : block.Height;
                         // The ML-KEM key stays until a later update names another one, so editing a name does not drop it.
                         var profile = c.Profile!.Kem == null && prev?.Profile.Kem != null ? c.Profile with { Kem = prev.Profile.Kem } : c.Profile!;
-                        _profiles[c.From] = new ProfileEntry(c.From, profile, block.Height, tx.Id, tx.Timestamp, first);
+                        // The ML-DSA key is bound once: later updates keep it, whatever they name.
+                        var boundAt = prev?.DsaBoundAt ?? 0;
+                        if (prev?.Profile.Dsa != null) profile = profile with { Dsa = prev.Profile.Dsa };
+                        else if (profile.Dsa != null)
+                            boundAt = long.TryParse(c.Timestamp, NumberStyles.Integer, CultureInfo.InvariantCulture, out var at) ? at : tx.Timestamp;
+                        _profiles[c.From] = new ProfileEntry(c.From, profile, block.Height, tx.Id, tx.Timestamp, first, boundAt);
                         break;
                     case TransactionType.Follow:
                         Edge(_followers, c.Target!)[c.From] = new FollowEntry(c.From, block.Height, tx.Timestamp);
@@ -180,6 +200,16 @@ namespace Deltanium.Blocker.Services.Social
             map.TryGetValue(key, out var d) ? d : map[key] = new Dictionary<string, FollowEntry>(StringComparer.Ordinal);
 
         public ProfileEntry? Profile(string pk) => _profiles.TryGetValue(SocialTx.Key(pk), out var p) ? p : null;
+
+        /// <summary>The ML-DSA key bound to [pk] and when, or null. Keys are looked up compressed or not.</summary>
+        public DsaBinding? Binding(string pk)
+        {
+            var e = Profile(pk);
+            if (e == null)
+                try { e = Profile(new PubKey(pk.Trim()).Compress().ToHex()) ?? Profile(new PubKey(pk.Trim()).Decompress().ToHex()); }
+                catch { e = null; }
+            return e?.Profile.Dsa is { } dsa ? new DsaBinding(dsa, e.DsaBoundAt) : null;
+        }
 
         public IReadOnlyList<FollowEntry> Followers(string pk, long sinceTimestamp = 0) =>
             (_followers.TryGetValue(SocialTx.Key(pk), out var d) ? d.Values : Enumerable.Empty<FollowEntry>())

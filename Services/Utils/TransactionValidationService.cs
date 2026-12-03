@@ -41,6 +41,52 @@ namespace Deltanium.Blocker.Services.Utils
         /// </summary>
         public Func<long, IEnumerable<Transaction>, Ledger.LedgerContext>? LedgerContextFor { get; set; }
 
+        /// <summary>The ML-DSA key a public key bound on chain (from the social index); null skips the ML-DSA rule.</summary>
+        public Func<string, DsaBinding?>? DsaBindingFor { get; set; }
+
+        /// <summary>PQ_SIGNATURE_CHECK: enforce (default), warn or off. See <see cref="PqBinding"/>.</summary>
+        public string PqMode { get; set; } = PqBinding.Mode;
+
+        private Func<string, DsaBinding?>? PqLookup => PqMode == "off" ? null : DsaBindingFor;
+
+        /// <summary>Applies the ML-DSA rule to one signed request; in warn mode a failure is only logged.</summary>
+        private string? PqError(string txId, string signer, string message, string timestamp, string? pqSignature)
+        {
+            var lookup = PqLookup;
+            if (lookup == null) return null;
+            var err = PqBinding.Check(lookup(signer), message, timestamp, pqSignature);
+            if (err == null || PqMode == "enforce") return err;
+            _logger.LogWarning("Tx {TxId} (PQ warn mode): {Error}", txId, err);
+            return null;
+        }
+
+        /// <summary>A Follow, Unfollow or ProfileUpdate: the signed request (<see cref="Social.SocialTx.TryRead"/>) and, for a
+        /// key with a bound ML-DSA key, its ML-DSA signature; the bound key cannot be replaced.</summary>
+        public bool ValidateSocial(string txId, TransactionType type, string from, JsonElement data, string signPayload, string signature,
+            out string error)
+        {
+            if (!Social.SocialTx.TryRead(txId, type, from, data, signPayload, signature, out var c, out error)) return false;
+            if (PqError(txId, from, c!.Message, c.Timestamp, c.PqSignature) is { } pq) { error = pq; return false; }
+            if (c.Profile?.Dsa is { } dsa && PqLookup?.Invoke(from) is { } bound && bound.Dsa != dsa)
+            {
+                error = "this key already bound another ML-DSA key; it cannot be replaced";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>A Transfer or Donate mirrored on chain: the ML-DSA rule for its carried request (data.auth).</summary>
+        public bool ValidateValuePq(string txId, string from, JsonElement data, out string error)
+        {
+            error = "";
+            if (PqLookup == null || data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("auth", out var a) || a.ValueKind != JsonValueKind.Object)
+                return true;
+            string A(string n) => a.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            var message = Ledger.BalanceCheckService.SignedMessage(A("method"), A("path"), A("timestamp"), A("body"));
+            error = PqError(txId, from, message, A("timestamp"), A("pqSignature") is { Length: > 0 } pq ? pq : null) ?? "";
+            return error.Length == 0;
+        }
+
         /// <summary>
         /// LEDGER_SYSTEM_SINCE: from when D leaving a system account (issuance, fund, ops, pools, redemption hold) must be
         /// backed on chain, and no account may go below zero. Earlier rows are history.
@@ -545,8 +591,13 @@ namespace Deltanium.Blocker.Services.Utils
                 }
                 if (LedgerAuthMode != "off")
                 {
-                    var authErr = Ledger.LedgerRowAuth.Check(list, LedgerAuthSince,
-                        LedgerAuthUsedBefore == null ? null : sig => LedgerAuthUsedBefore(sig, seq));
+                    Func<string, bool>? used = LedgerAuthUsedBefore == null ? null : sig => LedgerAuthUsedBefore(sig, seq);
+                    var authErr = Ledger.LedgerRowAuth.Check(list, LedgerAuthSince, used, PqLookup);
+                    if (authErr != null && authErr.Contains("ML-DSA", StringComparison.Ordinal) && PqMode == "warn")
+                    {
+                        _logger.LogWarning("LedgerRows {TxId} (PQ warn mode): {Error}", req.Id, authErr);
+                        authErr = Ledger.LedgerRowAuth.Check(list, LedgerAuthSince, used);
+                    }
                     if (authErr == null && LedgerContextFor != null)
                         authErr = Ledger.LedgerSystemRules.Check(list, LedgerSystemSince,
                             LedgerContextFor(seq, earlierInBlock ?? Array.Empty<Transaction>()));
@@ -611,10 +662,11 @@ namespace Deltanium.Blocker.Services.Utils
                 case TransactionType.ProfileUpdate:
                 case TransactionType.Follow:
                 case TransactionType.Unfollow:
-                    return Social.SocialTx.TryRead(tx.Id, tx.Type, tx.From, data, payload, tx.Signature, out _, out error);
+                    return ValidateSocial(tx.Id, tx.Type, tx.From, data, payload, tx.Signature, out error);
                 default:
                     if (payload.Length == 0) { error = $"{tx.Type} without its signed payload"; return false; }
                     if (!SignatureVerifier.Verify(tx.From, payload, tx.Signature)) { error = "invalid sender signature"; return false; }
+                    if (Ledger.BalanceCheckService.ValueTypes.Contains(tx.Type)) return ValidateValuePq(tx.Id, tx.From, data, out error);
                     return true;
             }
         }

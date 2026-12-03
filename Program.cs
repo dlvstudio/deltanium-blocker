@@ -260,6 +260,8 @@ try
         var mempool = provider.GetRequiredService<TransactionPool>();
         v.LedgerContextFor = (seq, earlier) => Deltanium.Blocker.Services.Ledger.LedgerContexts.From(
             chainLedger.Snapshot(), nodeState.Chain, mempool.Snapshot(), earlier, seq, config.SuperAdminPublicKey);
+        var social = provider.GetRequiredService<Deltanium.Blocker.Services.Social.SocialIndexService>();
+        v.DsaBindingFor = pk => social.Read(i => i.Binding(pk));
         return v;
     });
     builder.Services.AddSingleton<MetricsService>();

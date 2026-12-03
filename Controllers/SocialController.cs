@@ -25,6 +25,8 @@ namespace Deltanium.Blocker.Controllers
             avatar = p?.Profile.Avatar,
             birthDate = p?.Profile.BirthDate,
             kem = p?.Profile.Kem,
+            dsa = p?.Profile.Dsa,
+            dsaBoundAt = p is { DsaBoundAt: > 0 } ? p.DsaBoundAt : (long?)null,
             hasProfile = p != null,
             updatedAtHeight = p?.Height,
             updatedTx = p?.TxId,
