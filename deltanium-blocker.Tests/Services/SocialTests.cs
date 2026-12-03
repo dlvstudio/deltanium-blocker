@@ -112,4 +112,50 @@ public class SocialTests
         other.Sync(chain);
         other.Profile(_alice.PubKey.ToHex()).Should().BeEquivalentTo(index.Profile(_alice.PubKey.ToHex()));
     }
+
+    /// <summary>A well-formed ML-KEM-768 encapsulation key: 768 coefficients below q packed 12 bits each, then ρ.</summary>
+    private static byte[] KemKey(int seed, int coefficient = -1, int k = 4)
+    {
+        var rng = new Random(seed);
+        var ek = new byte[k * 384 + 32];
+        for (var i = 0; i < k * 384; i += 3)
+        {
+            int c0 = coefficient >= 0 ? coefficient : rng.Next(3329), c1 = rng.Next(3329);
+            ek[i] = (byte)c0;
+            ek[i + 1] = (byte)((c0 >> 8) | (c1 << 4));
+            ek[i + 2] = (byte)(c1 >> 4);
+        }
+        rng.NextBytes(ek.AsSpan(k * 384));
+        return ek;
+    }
+
+    [Fact]
+    public void A_profile_can_publish_an_ML_KEM_1024_key_that_is_well_formed()
+    {
+        var kem = Convert.ToBase64String(KemKey(1));
+        Ok(Profile(_alice, new { name = "Alice", kem }), out _).Should().BeTrue();
+        Ok(Profile(_alice, new { kem = Convert.ToBase64String(KemKey(1, k: 3)) }), out _).Should().BeTrue();   // ML-KEM-768 from before
+        Ok(Profile(_alice, new { kem = Convert.ToBase64String(KemKey(1)[..1567]) }), out var e).Should().BeFalse();
+        e.Should().Contain("1568");
+        Ok(Profile(_alice, new { kem = Convert.ToBase64String(KemKey(1, k: 2)) }), out e).Should().BeFalse();    // ML-KEM-512: not accepted
+        e.Should().Contain("1568");
+        Ok(Profile(_alice, new { kem = Convert.ToBase64String(KemKey(1, coefficient: 3329)) }), out e).Should().BeFalse();
+        e.Should().Contain("not below q");
+        Ok(Profile(_alice, new { kem = "not base64!" }), out e).Should().BeFalse();
+        e.Should().Contain("base64");
+    }
+
+    [Fact]
+    public void The_ML_KEM_key_stays_when_a_later_update_leaves_it_out()
+    {
+        var k1 = Convert.ToBase64String(KemKey(1));
+        var k2 = Convert.ToBase64String(KemKey(2));
+        var index = new SocialIndex();
+        index.Apply(new Block { Height = 0, Transactions = { Profile(_alice, new { name = "A", kem = k1 }) } });
+        index.Apply(new Block { Height = 1, Transactions = { Profile(_alice, new { name = "Alice" }) } });
+        index.Profile(_alice.PubKey.ToHex())!.Profile.Should().Be(new SocialProfile("Alice", null, null, null, k1));
+        index.Apply(new Block { Height = 2, Transactions = { Profile(_alice, new { name = "Alice", kem = k2 }) } });
+        index.Profile(_alice.PubKey.ToHex())!.Profile.Kem.Should().Be(k2);
+        index.Profile(_bob.PubKey.ToHex()).Should().BeNull();
+    }
 }

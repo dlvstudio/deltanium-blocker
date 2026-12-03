@@ -11,8 +11,10 @@ using Transaction = Deltanium.Blocker.Core.Transaction;
 
 namespace Deltanium.Blocker.Services.Social
 {
-    /// <summary>A key's public profile, as it last set it on chain.</summary>
-    public sealed record SocialProfile(string? Name, string? Bio, string? Avatar, string? BirthDate);
+    /// <summary>A key's public profile, as it last set it on chain. [Kem] is the key's ML-KEM-1024 encapsulation key
+    /// (base64, 1568 bytes; ML-KEM-768 keys of 1184 bytes from before 2026-12-03 stay valid): senders use it with the secp256k1 key to wrap content keys so that a quantum computer
+    /// cannot unwrap them later. Once set it stays until a later ProfileUpdate names another one.</summary>
+    public sealed record SocialProfile(string? Name, string? Bio, string? Avatar, string? BirthDate, string? Kem = null);
 
     /// <summary>What a Follow, Unfollow or ProfileUpdate tx says, read from the user's own signed request.</summary>
     public sealed record SocialContent(TransactionType Type, string From, string? Target, SocialProfile? Profile);
@@ -26,6 +28,27 @@ namespace Deltanium.Blocker.Services.Social
     {
         public const string SubmitPath = "/api/tx/submit";
         public const int MaxName = 64, MaxBio = 500, MaxAvatar = 200;
+
+        /// <summary>ML-KEM encapsulation key sizes (FIPS 203): k × 384 bytes of t̂ plus the 32-byte seed ρ.
+        /// The App publishes ML-KEM-1024 (k = 4); ML-KEM-768 (k = 3) keys published before 2026-12-03 stay valid.</summary>
+        public const int Kem768PublicKeyBytes = 1184, Kem1024PublicKeyBytes = 1568;
+
+        /// <summary>Null when [kem] is a well-formed ML-KEM-1024 (or ML-KEM-768) encapsulation key in base64, else why
+        /// not. Checks the length and the FIPS 203 §7.2 modulus check (every 12-bit coefficient of t̂ is below q = 3329).</summary>
+        public static string? CheckKem(string kem)
+        {
+            byte[] ek;
+            try { ek = Convert.FromBase64String(kem); } catch (FormatException) { return "kem is not base64"; }
+            if (ek.Length != Kem1024PublicKeyBytes && ek.Length != Kem768PublicKeyBytes)
+                return $"kem must be {Kem1024PublicKeyBytes} bytes (ML-KEM-1024) or {Kem768PublicKeyBytes} (ML-KEM-768), not {ek.Length}";
+            for (var i = 0; i < ek.Length - 32; i += 3)
+            {
+                var c0 = ek[i] | ((ek[i + 1] & 0x0F) << 8);
+                var c1 = (ek[i + 1] >> 4) | (ek[i + 2] << 4);
+                if (c0 >= 3329 || c1 >= 3329) return "kem is not a valid ML-KEM key (coefficient not below q)";
+            }
+            return null;
+        }
 
         public static bool IsSocial(TransactionType t) => t is TransactionType.Follow or TransactionType.Unfollow or TransactionType.ProfileUpdate;
 
@@ -72,12 +95,13 @@ namespace Deltanium.Blocker.Services.Social
                 var d = O(b, "data");
                 var p = d is { } dd ? O(dd, "profile") : null;
                 if (p == null) { error = "a ProfileUpdate needs data.profile"; return false; }
-                var prof = new SocialProfile(Opt(S(p.Value, "name")), Opt(S(p.Value, "bio")), Opt(S(p.Value, "avatar")), Opt(S(p.Value, "birthDate")));
+                var prof = new SocialProfile(Opt(S(p.Value, "name")), Opt(S(p.Value, "bio")), Opt(S(p.Value, "avatar")), Opt(S(p.Value, "birthDate")), Opt(S(p.Value, "kem")));
                 if (prof.Name?.Length > MaxName) { error = $"name is longer than {MaxName}"; return false; }
                 if (prof.Bio?.Length > MaxBio) { error = $"bio is longer than {MaxBio}"; return false; }
                 if (prof.Avatar?.Length > MaxAvatar) { error = $"avatar is longer than {MaxAvatar}"; return false; }
                 if (prof.BirthDate != null && !DateTime.TryParseExact(prof.BirthDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
                 { error = "birthDate must be yyyy-MM-dd"; return false; }
+                if (prof.Kem != null && CheckKem(prof.Kem) is { } kemError) { error = kemError; return false; }
                 content = new SocialContent(type, Key(from), null, prof);
             }
             else
@@ -135,7 +159,9 @@ namespace Deltanium.Blocker.Services.Social
                 {
                     case TransactionType.ProfileUpdate:
                         var first = _profiles.TryGetValue(c.From, out var prev) ? prev.FirstHeight : block.Height;
-                        _profiles[c.From] = new ProfileEntry(c.From, c.Profile!, block.Height, tx.Id, tx.Timestamp, first);
+                        // The ML-KEM key stays until a later update names another one, so editing a name does not drop it.
+                        var profile = c.Profile!.Kem == null && prev?.Profile.Kem != null ? c.Profile with { Kem = prev.Profile.Kem } : c.Profile!;
+                        _profiles[c.From] = new ProfileEntry(c.From, profile, block.Height, tx.Id, tx.Timestamp, first);
                         break;
                     case TransactionType.Follow:
                         Edge(_followers, c.Target!)[c.From] = new FollowEntry(c.From, block.Height, tx.Timestamp);
