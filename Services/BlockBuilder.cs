@@ -53,6 +53,8 @@ namespace Deltanium.Blocker.Services
                 MerkleRoot = merkle,
                 CreatorPublicKey = _config.NodePublicKey,
                 CentralAuthorizationSignature = auth.Signature,
+                CentralAuthorizationPqSignature = auth.PqSignature ?? string.Empty,
+                CreatorDsa = SystemPq.PublicKey(_config.NodePrivateKey),
                 CentralApiPublicKey = !string.IsNullOrWhiteSpace(auth.CentralPublicKey) ? auth.CentralPublicKey : (_config.CentralApiPublicKey ?? string.Empty),
                 Version = string.IsNullOrWhiteSpace(_config.BlockVersion) ? "1.0.0" : _config.BlockVersion.Trim(),
                 LedgerAnchorSeq = auth.LedgerAnchorSeq,
@@ -75,7 +77,8 @@ namespace Deltanium.Blocker.Services
             block = block with
             {
                 Id = blockId,
-                CreatorSignature = Sign(blockId)
+                CreatorSignature = Sign(blockId),
+                CreatorPqSignature = SystemPq.Sign(_config.NodePrivateKey, blockId)
             };
 
             _logger.LogInformation($"Built block {block.Id} at height {block.Height} with {block.Transactions.Count} transactions.");
@@ -112,7 +115,8 @@ namespace Deltanium.Blocker.Services
         long ExpiresAt = 0,
         string? Nonce = null,
         long SlotHeight = 0,
-        string? PreviousId = null)
+        string? PreviousId = null,
+        string? PqSignature = null)
     {
         /// <summary>The slot names the block it is for (height and previous id).</summary>
         public bool Bound => !string.IsNullOrEmpty(PreviousId);

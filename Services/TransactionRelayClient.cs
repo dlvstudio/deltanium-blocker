@@ -47,6 +47,7 @@ namespace Deltanium.Blocker.Services
             request.Headers.TryAddWithoutValidation("X-User-PubKey", pubKey);
             request.Headers.TryAddWithoutValidation("X-Timestamp", ts);
             request.Headers.TryAddWithoutValidation("X-Signature", Convert.ToBase64String(sig.ToDER()));
+            NodePq.AddRequestSignature(request, _nodeKey, SignedMessage("POST", pathAndQuery, ts, ""));
             var response = await _httpClient.SendAsync(request);
             if (!response.IsSuccessStatusCode)
             {

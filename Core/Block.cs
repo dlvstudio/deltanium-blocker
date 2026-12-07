@@ -18,6 +18,15 @@ namespace Deltanium.Blocker.Core
         public string CentralAuthorizationSignature { get; init; } = string.Empty;
         public string CentralApiPublicKey { get; init; } = string.Empty;
         public string CreatorSignature { get; init; } = string.Empty;
+
+        /// <summary>
+        /// The quantum-safe halves (SystemPq), none of them in the block id: Central's ML-DSA signature over
+        /// <see cref="SlotPqMessage"/>, the creator's ML-DSA-87 public key (base64) and its ML-DSA signature over
+        /// <see cref="Id"/>. Empty on blocks made before SystemPq.RequiredSince.
+        /// </summary>
+        public string CentralAuthorizationPqSignature { get; init; } = string.Empty;
+        public string CreatorDsa { get; init; } = string.Empty;
+        public string CreatorPqSignature { get; init; } = string.Empty;
         /// <summary>Block format / node version that created this block (e.g. "1.0.0").</summary>
         public string Version { get; init; } = "1.0.0";
 
@@ -54,6 +63,13 @@ namespace Deltanium.Blocker.Core
                 s += SlotParent(b.Height, b.PreviousId);
             return s;
         }
+
+        /// <summary>What Central's ML-DSA slot signature covers: the slot, and the hash of the creator's ML-DSA key, so a
+        /// creator's ML-DSA key is the one Central knows for it (forging the creator's ECDSA key alone gets nothing).</summary>
+        public static string SlotPqMessage(Block b) => SlotPqMessage(SlotMessage(b), b.CreatorDsa);
+
+        public static string SlotPqMessage(string slotMessage, string? creatorDsa) =>
+            slotMessage + "|dsa:" + Services.SystemPq.Hash(creatorDsa);
 
         /// <summary>The part of a bound slot's signed string that names where the block goes.</summary>
         public static string SlotParent(long height, string previousId) => $"|at:{height}:{previousId}";

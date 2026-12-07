@@ -25,6 +25,10 @@ namespace Deltanium.Blocker.Services
         public static string SlotRequestMessage(string publicKey, long tipHeight, string tipId, long timestamp) =>
             $"BLOCK_SLOT_REQUEST|{publicKey.Trim()}|{tipHeight}|{tipId}|{timestamp}";
 
+        /// <summary>What the creator's ML-DSA key signs (SystemPq): the request and the hash of that key, so Central binds
+        /// it to the creator.</summary>
+        public static string SlotRequestPqMessage(string slotRequestMessage, string dsa) => slotRequestMessage + "|dsa:" + SystemPq.Hash(dsa);
+
         /// <param name="tipHeight">This node's chain tip: Central grants one slot per height, for the block after it.</param>
         public async Task<CentralAuthorization?> RequestBlockSlotAsync(long? tipHeight = null, string? tipId = null)
         {
@@ -33,16 +37,19 @@ namespace Deltanium.Blocker.Services
             if (tipHeight != null && !string.IsNullOrEmpty(tipId))
             {
                 var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                string? sig = null;
+                string? sig = null, dsa = null, pqSig = null;
                 try
                 {
                     var key = new NBitcoin.Key(Convert.FromHexString(_config.NodePrivateKey));
                     var hash = System.Security.Cryptography.SHA256.HashData(
                         Encoding.UTF8.GetBytes(NetworkScope.Scope(SlotRequestMessage(_config.NodePublicKey, tipHeight.Value, tipId, ts))));
                     sig = Convert.ToBase64String(key.Sign(new NBitcoin.uint256(hash)).ToDER());
+                    dsa = SystemPq.PublicKey(_config.NodePrivateKey);
+                    pqSig = SystemPq.Sign(_config.NodePrivateKey,
+                        SlotRequestPqMessage(SlotRequestMessage(_config.NodePublicKey, tipHeight.Value, tipId, ts), dsa));
                 }
                 catch (Exception ex) { _logger.LogWarning("[COORDINATOR] Cannot sign the slot request: {Error}", ex.Message); }
-                body = new { blockerPubKey = _config.NodePublicKey, tipHeight, tipId, timestamp = ts, signature = sig };
+                body = new { blockerPubKey = _config.NodePublicKey, tipHeight, tipId, timestamp = ts, signature = sig, dsa, pqSignature = pqSig };
             }
             var requestBody = JsonSerializer.Serialize(body);
             try
@@ -108,9 +115,16 @@ namespace Deltanium.Blocker.Services
                     _logger.LogWarning("[COORDINATOR] Invalid block-slot signature.");
                     return null;
                 }
+                var myDsa = SystemPq.PublicKey(_config.NodePrivateKey);
+                if (SystemPq.Check("Central's block slot", SystemPq.CentralDsa, Block.SlotPqMessage(toSign, myDsa), response.PqSignature,
+                        Math.Max(p.IssuedAt, now)) is { } pqError)
+                {
+                    _logger.LogWarning("[COORDINATOR] {Error}.", pqError);
+                    return null;
+                }
                 return new CentralAuthorization(response.Signature, response.CentralPublicKey ?? string.Empty,
                     p.LedgerAnchorSeq, p.LedgerRoot, p.BalancesRoot, p.IssuedAt, p.ExpiresAt, p.Nonce,
-                    p.SlotHeight, string.IsNullOrEmpty(p.PreviousId) ? null : p.PreviousId);
+                    p.SlotHeight, string.IsNullOrEmpty(p.PreviousId) ? null : p.PreviousId, response.PqSignature);
             }
             catch (Exception ex)
             {
@@ -145,6 +159,8 @@ namespace Deltanium.Blocker.Services
             public string Signature { get; set; } = string.Empty;
             [JsonPropertyName("centralPublicKey")]
             public string CentralPublicKey { get; set; } = string.Empty;
+            /// <summary>Central's ML-DSA signature over the slot and the hash of this creator's ML-DSA key (SystemPq).</summary>
+            public string? PqSignature { get; set; }
         }
     }
 }

@@ -92,6 +92,8 @@ namespace Deltanium.Blocker.Services.Ledger
             if (a == null || a.Method != "SUPERADMIN" || !a.Body.StartsWith(expected, StringComparison.Ordinal) ||
                 string.IsNullOrWhiteSpace(ctx.SuperAdminPublicKey) || !SignatureVerifier.Verify(ctx.SuperAdminPublicKey, a.Body, a.Signature))
                 return "paying a redemption needs Super Admin's signature over it";
+            if (SystemPq.Check("Super Admin", SystemPq.SuperAdminDsa, a.Body, a.PqSignature, RowTime(r)) is { } pq)
+                return "paying a redemption: " + pq;
             return null;
         }
 
@@ -110,6 +112,9 @@ namespace Deltanium.Blocker.Services.Ledger
                     return $"{acct} would end at {after[acct]} D (spends more than it has)";
             return null;
         }
+
+        private static long RowTime(ChainLedger.Row r) =>
+            DateTimeOffset.TryParse(r.At, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) ? t.ToUnixTimeSeconds() : long.MaxValue;
 
         private static decimal Amount(ChainLedger.Row r) =>
             decimal.TryParse(r.Amount, NumberStyles.Number, CultureInfo.InvariantCulture, out var d) ? d : 0m;

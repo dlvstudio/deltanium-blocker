@@ -145,7 +145,8 @@ namespace Deltanium.Blocker.Controllers
                 }
             }
 
-            if (!TryCollectVersions(req, txType, decision, _nodeConfig.NodePrivateKey, out var versions, out var versionError))
+            if (!TryCollectVersions(req, txType, decision, _nodeConfig.NodePrivateKey, out var versions, out var versionError,
+                    _validationService.DsaBindingFor))
             {
                 _logger.LogWarning("Tx {TxId} rejected: {Error}", req.Id, versionError);
                 _metrics.IncrementInvalid();
@@ -222,7 +223,9 @@ namespace Deltanium.Blocker.Controllers
                 Signature = req.Signature,
                 Versions = versions,
                 SignPayload = req.SignPayload ?? string.Empty,
-                SuperAdminSignature = req.SuperAdminSignature
+                SuperAdminSignature = req.SuperAdminSignature,
+                PqSignature = req.PqSignature,
+                SuperAdminPqSignature = req.SuperAdminPqSignature
             };
 
             if (hold)
@@ -251,8 +254,9 @@ namespace Deltanium.Blocker.Controllers
         /// the submitting Store's (StorageOperation) and this Blocker's own.
         /// </summary>
         public static bool TryCollectVersions(BlockerTxRequest req, TransactionType txType, DecisionResponse? decision,
-            string blockerPrivateKeyHex, out List<VersionAttestation> versions, out string error)
+            string blockerPrivateKeyHex, out List<VersionAttestation> versions, out string error, Func<string, DsaBinding?>? bindingFor = null)
         {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             versions = new List<VersionAttestation>();
             error = string.Empty;
 
@@ -271,6 +275,7 @@ namespace Deltanium.Blocker.Controllers
                     error = "Invalid API version signature";
                     return false;
                 }
+                if (api.PqError(req.Id, SystemPq.CentralDsa, now) is { } apiPq) { error = apiPq; return false; }
                 versions.Add(api);
             }
 
@@ -289,6 +294,7 @@ namespace Deltanium.Blocker.Controllers
                     error = "Invalid Store version signature";
                     return false;
                 }
+                if (store.PqError(req.Id, bindingFor?.Invoke(store.PublicKey)?.Dsa, now) is { } storePq) { error = storePq; return false; }
                 versions.Add(store);
             }
 

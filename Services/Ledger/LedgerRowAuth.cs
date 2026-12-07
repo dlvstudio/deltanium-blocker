@@ -64,7 +64,7 @@ namespace Deltanium.Blocker.Services.Ledger
         /// paid for rows in an earlier window (a replay). Returns null when all is well, else the first problem.
         /// </summary>
         public static string? Check(IReadOnlyList<ChainLedger.Row> rows, DateTime? since, Func<string, bool>? used = null,
-            Func<string, DsaBinding?>? dsaBinding = null)
+            Func<string, DsaBinding?>? dsaBinding = null, DateTime? pqRequiredSince = null)
         {
             var debits = rows.Where(r => Owner(r.From) != null && !Exempt(r, since) && Amount(r) > 0).ToList();
             foreach (var r in debits)
@@ -80,7 +80,8 @@ namespace Deltanium.Blocker.Services.Ledger
                 var message = BalanceCheckService.SignedMessage(a.Method, a.Path, a.Timestamp, a.Body);
                 if (!SignatureVerifier.Verify(owner, message, a.Signature))
                     return $"row {g.First().Id}: the signature is not {Short(owner)}'s over the carried request";
-                if (dsaBinding != null && PqBinding.Check(dsaBinding(owner), message, a.Timestamp, a.PqSignature) is { } pqErr)
+                if (dsaBinding != null && PqBinding.Check(dsaBinding(owner), message, a.Timestamp, a.PqSignature,
+                        PqBinding.DsaInRequest(a.Path, a.Body), pqRequiredSince) is { } pqErr)
                     return $"row {g.First().Id}: {pqErr}";
                 if (used != null && used(a.Signature))
                     return $"row {g.First().Id}: this signature already paid for earlier rows (replay)";
@@ -117,6 +118,13 @@ namespace Deltanium.Blocker.Services.Ledger
                     return Dec(b, "amount") is { } s && s == total ? null : $"took {total} D, signed {Str(b, "amount") ?? "no amount"}";
                 case "/api/storedfile/pay":
                     return StoragePay(owner, b, rows);
+                case "/api/tx/submit" when string.Equals(Str(b, "type"), "KeyRotation", StringComparison.OrdinalIgnoreCase):
+                {
+                    // The old key's D goes to its successor, in one row, with the rotation request (rotation is free).
+                    var next = b.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? Str(d, "successor") : null;
+                    if (!Kinds("rotate") || rows.Count != 1) return "a key rotation is one rotate row";
+                    return SameKey(rows[0].To, next) ? null : "the rotate row does not pay the signed successor";
+                }
                 case "/api/tx/submit":
                     if (!Kinds("fee:tx")) return "a tx submission books fee:tx rows";
                     if (rows.Any(r => r.RefId != Str(b, "id"))) return "the fee is not for the signed tx";

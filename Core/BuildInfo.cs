@@ -43,6 +43,14 @@ namespace Deltanium.Blocker.Core
             startedAtUtc = StartedAtUtc,
             uptimeSeconds = (long)(DateTime.UtcNow - StartedAtUtc).TotalSeconds,
             network = NetworkScope.Name,
+            // When an ML-DSA binding became required here (PQ_REQUIRED_SINCE): must equal Central's and every Blocker's.
+            pq = new
+            {
+                mode = Services.PqBinding.Mode, requiredSince = Services.PqBinding.RequiredSince?.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                systemRequiredSince = Services.SystemPq.RequiredSince?.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                centralDsa = Services.SystemPq.CentralDsa != null ? Services.SystemPq.Hash(Services.SystemPq.CentralDsa) : null,
+                superAdminDsa = Services.SystemPq.SuperAdminDsa != null ? Services.SystemPq.Hash(Services.SystemPq.SuperAdminDsa) : null
+            },
             runtime = Environment.Version.ToString()
         };
 

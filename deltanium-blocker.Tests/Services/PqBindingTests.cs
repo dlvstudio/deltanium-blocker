@@ -65,7 +65,7 @@ public class PqBindingTests
         var index = new SocialIndex();
         var v = new TransactionValidationService(NullLogger<TransactionValidationService>.Instance, new Key().PubKey.ToHex())
         {
-            DsaBindingFor = pk => index.Binding(pk), PqMode = "enforce"
+            DsaBindingFor = pk => index.Binding(pk), PqMode = "enforce", PqRequiredSince = null   // opt-in rule; strict below
         };
         return (v, index);
     }
@@ -164,5 +164,88 @@ public class PqBindingTests
         v.ValidateValuePq("x", Alice, Value(T0 + 3600, null), out var e).Should().BeFalse();
         v.ValidateValuePq("x", Alice, Value(T0 + 3600, _aliceDsa.Sk), out e).Should().BeTrue(e);
         v.ValidateValuePq("x", _bob.PubKey.ToHex(), Value(T0 + 3600, null), out e).Should().BeTrue(e);   // Bob bound nothing
+    }
+
+    // ---- Required since PQ_REQUIRED_SINCE: no ML-DSA key bound, nothing moves ----
+
+    private static readonly DateTime Since = DateTimeOffset.FromUnixTimeSeconds(T0 - 86400).UtcDateTime;
+
+    [Fact]
+    public void Once_required_an_unbound_key_can_only_bind()
+    {
+        var (v, index) = Validator();
+        v.PqRequiredSince = Since;
+        Valid(v, Follow(T0 - 86400 - 1, null), out var e).Should().BeTrue(e);          // signed before the rule
+        Valid(v, Follow(T0 - 10, null), out e).Should().BeFalse();
+        e.Should().Contain("has not bound an ML-DSA key");
+        Valid(v, Follow(T0 - 10, _aliceDsa.Sk), out e).Should().BeFalse();             // an ML-DSA signature alone binds nothing
+        Valid(v, Profile(new { name = "A" }, T0 - 10, null), out e).Should().BeFalse(); // a profile without dsa is not a binding
+
+        // The binding itself, signed by the key it binds.
+        var bind = Profile(new { name = "A", dsa = _aliceDsa.Dsa }, T0, _aliceDsa.Sk);
+        Valid(v, bind, out e).Should().BeTrue(e);
+        index.Apply(new Block { Height = 1, Transactions = { bind } });
+
+        // No grace: from the binding's own second, the bound key must sign.
+        Valid(v, Follow(T0, null), out e).Should().BeFalse();
+        e.Should().Contain("need the ML-DSA signature");
+        Valid(v, Follow(T0 + 1, _otherDsa.Sk), out e).Should().BeFalse();
+        Valid(v, Follow(T0 + 1, _aliceDsa.Sk), out e).Should().BeTrue(e);
+        // A request signed before the binding stays refused at any height (deterministic).
+        Valid(v, Follow(T0 - 5, _aliceDsa.Sk), out e).Should().BeFalse();
+        // Re-binding the same key later is an ordinary bound request; another key is refused.
+        Valid(v, Profile(new { name = "B", dsa = _aliceDsa.Dsa }, T0 + 2, _aliceDsa.Sk), out e).Should().BeTrue(e);
+        Valid(v, Profile(new { dsa = _otherDsa.Dsa }, T0 + 3, _otherDsa.Sk), out e).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Once_required_an_unbound_key_cannot_move_D_on_chain()
+    {
+        DsaBinding? binding = null;
+        Func<string, DsaBinding?> lookup = pk => string.Equals(pk, Alice, StringComparison.OrdinalIgnoreCase) ? binding : null;
+        ChainLedger.Row Row(string path, object body, string kind, long ts, MLDsaPrivateKeyParameters? pq)
+        {
+            var json = JsonSerializer.Serialize(body);
+            var message = BalanceCheckService.SignedMessage("POST", path, ts.ToString(), json);
+            var auth = new RowAuth("POST", path, ts.ToString(), json, Sign(_alice, message), pq == null ? null : PqSignatureTests.Sign(pq, message));
+            return new ChainLedger.Row("r" + ts + kind, Alice, kind == "transfer" ? _bob.PubKey.ToHex() : "ops", "1.0000000000", kind, "t" + ts,
+                "2027-01-15T08:00:00.000000Z", auth);
+        }
+        ChainLedger.Row Transfer(long ts, MLDsaPrivateKeyParameters? pq) =>
+            Row("/api/wallet/transfer", new { toPublicKey = _bob.PubKey.ToHex(), amount = 1m }, "transfer", ts, pq);
+        var since = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        LedgerRowAuth.Check(new[] { Transfer(T0 - 86400 - 1, null) }, since, null, lookup, Since).Should().BeNull();
+        LedgerRowAuth.Check(new[] { Transfer(T0, null) }, since, null, lookup, Since).Should().Contain("has not bound");
+        LedgerRowAuth.Check(new[] { Transfer(T0, _aliceDsa.Sk) }, since, null, lookup, Since).Should().Contain("has not bound");
+
+        // The fee row of the binding ProfileUpdate itself carries the binding request: allowed.
+        var id = Guid.NewGuid().ToString("N");
+        var bindBody = new { id, type = "ProfileUpdate", from = Alice, fee = 1, data = new { profile = new { dsa = _aliceDsa.Dsa } } };
+        PqBinding.DsaInRequest(SocialTx.SubmitPath, JsonSerializer.Serialize(bindBody)).Should().Be(_aliceDsa.Dsa);
+        PqBinding.DsaInRequest("/api/wallet/transfer", JsonSerializer.Serialize(bindBody)).Should().BeNull();
+        var fee = Row(SocialTx.SubmitPath, bindBody, "fee:tx", T0, _aliceDsa.Sk);
+        LedgerRowAuth.Check(new[] { fee }, since, null, lookup, Since).Should().NotContain("ML-DSA");   // the PQ rule passes it
+        LedgerRowAuth.Check(new[] { Row(SocialTx.SubmitPath, bindBody, "fee:tx", T0, _otherDsa.Sk) }, since, null, lookup, Since)
+            .Should().Contain("has not bound");                                                                    // wrong proof
+
+        binding = new DsaBinding(_aliceDsa.Dsa, T0);
+        LedgerRowAuth.Check(new[] { Transfer(T0 + 1, null) }, since, null, lookup, Since).Should().Contain("ML-DSA");
+        LedgerRowAuth.Check(new[] { Transfer(T0 + 1, _aliceDsa.Sk) }, since, null, lookup, Since).Should().BeNull();
+    }
+
+    [Fact]
+    public void Once_required_value_txs_of_an_unbound_key_are_refused()
+    {
+        var (v, _) = Validator();
+        v.PqRequiredSince = Since;
+        var json = JsonSerializer.Serialize(new { toPublicKey = Alice, amount = 1m });
+        var message = BalanceCheckService.SignedMessage("POST", "/api/tip", T0.ToString(), json);
+        var data = JsonSerializer.SerializeToElement(new { amount = "1", ledgerAtMs = 1,
+            auth = new Dictionary<string, string> { ["method"] = "POST", ["path"] = "/api/tip", ["timestamp"] = T0.ToString(), ["body"] = json } });
+        v.ValidateValuePq("x", _bob.PubKey.ToHex(), data, out var e).Should().BeFalse();
+        e.Should().Contain("has not bound");
+        v.PqMode = "off";
+        v.ValidateValuePq("x", _bob.PubKey.ToHex(), data, out e).Should().BeTrue(e);
     }
 }

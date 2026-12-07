@@ -188,6 +188,8 @@ try
         Role = "blockcreatornode"
     });
     builder.Services.AddHostedService<Deltanium.Blocker.Dltp.NodeDltpService>();
+    builder.Services.AddHttpClient();
+    builder.Services.AddHostedService<Deltanium.Blocker.Services.NodePqBindingService>();
 
     if (config.NodePublicKey == "NODE_PUBKEY_PLACEHOLDER" || config.NodePrivateKey == "NODE_PRIVKEY_PLACEHOLDER" ||
         string.IsNullOrWhiteSpace(config.NodePrivateKey))
@@ -262,6 +264,8 @@ try
             chainLedger.Snapshot(), nodeState.Chain, mempool.Snapshot(), earlier, seq, config.SuperAdminPublicKey);
         var social = provider.GetRequiredService<Deltanium.Blocker.Services.Social.SocialIndexService>();
         v.DsaBindingFor = pk => social.Read(i => i.Binding(pk));
+        v.RotationCheck = c => social.Read(i => i.RotationError(c));
+        Deltanium.Blocker.Dltp.DltpRoutingHandler.BindingFor = pk => social.Read(i => i.Binding(pk));
         return v;
     });
     builder.Services.AddSingleton<MetricsService>();

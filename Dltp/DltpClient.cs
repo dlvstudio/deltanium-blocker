@@ -158,7 +158,11 @@ public class DltpRoutingHandler : DelegatingHandler
         }
     }
 
-    /// <summary>HELLO: the node must sign this connection's TLS certificate with its registered key.</summary>
+    /// <summary>The ML-DSA key a node bound on chain (set at startup from the social index); null skips that half.</summary>
+    public static Func<string, Deltanium.Blocker.Services.DsaBinding?>? BindingFor { get; set; }
+
+    /// <summary>HELLO: the node must sign this connection's TLS certificate with its registered key (and, once it bound
+    /// an ML-DSA key and from PQ_SYSTEM_REQUIRED_SINCE, with that too: X-Node-PQ-Proof).</summary>
     private static async Task ProveNodeAsync(Stream stream, SslStream ssl, DltpTarget target, CancellationToken ct)
     {
         var cert = ssl.RemoteCertificate ?? throw new HttpRequestException("DLTP: no server certificate");
@@ -173,5 +177,9 @@ public class DltpRoutingHandler : DelegatingHandler
             !string.Equals(pk.Trim(), target.NodePublicKey!.Trim(), StringComparison.OrdinalIgnoreCase) ||
             !SignatureVerifier.Verify(target.NodePublicKey!, "DLTP-ID|" + certHash, proof))
             throw new HttpRequestException($"DLTP {target.Host}:{target.Port}: the node did not prove its registered key");
+        h.TryGetValue(Deltanium.Blocker.Services.NodePq.ProofHeader, out var pqProof);
+        if (Deltanium.Blocker.Services.NodePq.ProofError(BindingFor?.Invoke(target.NodePublicKey!), "DLTP-ID|" + certHash, pqProof,
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds()) is { } pqError)
+            throw new HttpRequestException($"DLTP {target.Host}:{target.Port}: {pqError}");
     }
 }

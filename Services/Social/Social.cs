@@ -21,7 +21,14 @@ namespace Deltanium.Blocker.Services.Social
     /// <summary>What a Follow, Unfollow or ProfileUpdate tx says, read from the user's own signed request; [Message],
     /// [Timestamp] and [PqSignature] are that request (for the ML-DSA check).</summary>
     public sealed record SocialContent(TransactionType Type, string From, string? Target, SocialProfile? Profile,
-        string Message = "", string Timestamp = "", string? PqSignature = null);
+        string Message = "", string Timestamp = "", string? PqSignature = null, KeyRotationContent? Rotation = null)
+    {
+        public long SignedAt => long.TryParse(Timestamp, NumberStyles.Integer, CultureInfo.InvariantCulture, out var t) ? t : 0;
+    }
+
+    /// <summary>A KeyRotation's successor and its consent: ECDSA and ML-DSA signatures over
+    /// <see cref="SocialTx.RotationStatement"/>.</summary>
+    public sealed record KeyRotationContent(string Successor, string SuccessorSignature, string SuccessorPqSignature);
 
     /// <summary>
     /// Profiles and follows live on chain, not at Central. Each is the user's own signed request to Central's
@@ -54,7 +61,20 @@ namespace Deltanium.Blocker.Services.Social
             return null;
         }
 
-        public static bool IsSocial(TransactionType t) => t is TransactionType.Follow or TransactionType.Unfollow or TransactionType.ProfileUpdate;
+        public static bool IsSocial(TransactionType t) =>
+            t is TransactionType.Follow or TransactionType.Unfollow or TransactionType.ProfileUpdate or TransactionType.KeyRotation;
+
+        /// <summary>What the successor of a KeyRotation signs (ECDSA and ML-DSA, network-scoped): it agrees to take over
+        /// [from]'s account. Keys are compressed lowercase hex.</summary>
+        public static string RotationStatement(string from, string successor) =>
+            "deltanium/rotate v1\n" + Canon(from) + "\n" + Canon(successor);
+
+        /// <summary>A public key as compressed lowercase hex (as given when it does not parse).</summary>
+        public static string Canon(string? pk)
+        {
+            try { return new PubKey((pk ?? "").Trim()).Compress().ToHex(); }
+            catch { return Key(pk); }
+        }
 
         public static string Key(string? pk) => (pk ?? "").Trim().ToLowerInvariant();
 
@@ -117,6 +137,20 @@ namespace Deltanium.Blocker.Services.Social
                 }
                 content = new SocialContent(type, Key(from), null, prof, message, ts, pqSignature);
             }
+            else if (type == TransactionType.KeyRotation)
+            {
+                var d = O(b, "data");
+                if (d == null) { error = "a KeyRotation needs data.successor, data.successorSignature and data.successorPqSignature"; return false; }
+                var (next, nextSig, nextPq) = (S(d.Value, "successor").Trim(), S(d.Value, "successorSignature").Trim(), S(d.Value, "successorPqSignature").Trim());
+                if (!IsPublicKey(next)) { error = "successor must be a public key"; return false; }
+                if (SameKey(next, from)) { error = "a key cannot rotate to itself"; return false; }
+                if (nextPq.Length == 0) { error = "the successor's ML-DSA signature (successorPqSignature) is missing"; return false; }
+                // The successor agrees (its ML-DSA signature is checked against its bound key, see SocialIndex.RotationError).
+                if (!SignatureVerifier.Verify(next, RotationStatement(from, next), nextSig))
+                { error = "successorSignature is not the successor's signature over the rotation statement"; return false; }
+                content = new SocialContent(type, Key(from), Key(next), null, message, ts, pqSignature,
+                    new KeyRotationContent(Key(next), nextSig, nextPq));
+            }
             else
             {
                 var to = S(b, "to").Trim();
@@ -157,6 +191,10 @@ namespace Deltanium.Blocker.Services.Social
         private readonly Dictionary<string, ProfileEntry> _profiles = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Dictionary<string, FollowEntry>> _followers = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Dictionary<string, FollowEntry>> _following = new(StringComparer.Ordinal);
+        /// <summary>KeyRotations: old key → (successor, signed time, height); and successor → old key.</summary>
+        public sealed record RotationEntry(string From, string Successor, long At, long Height, string TxId);
+        private readonly Dictionary<string, RotationEntry> _rotatedTo = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, RotationEntry> _rotatedFrom = new(StringComparer.Ordinal);
         public long ProcessedHeight { get; private set; } = -1;
 
         public void Sync(IReadOnlyList<Block> chain)
@@ -170,8 +208,14 @@ namespace Deltanium.Blocker.Services.Social
             {
                 // Older Follow/Unfollow txs from before this format are not readable and are skipped.
                 if (!SocialTx.TryRead(tx, out var c, out _)) continue;
-                switch (c!.Type)
+                // A key that rotated away signs nothing after its rotation (validation refuses it; replay skips it too).
+                if (RotationOf(c!.From) is { } gone && c.SignedAt > gone.At) continue;
+                switch (c.Type)
                 {
+                    case TransactionType.KeyRotation:
+                        if (RotationError(c) != null) break;
+                        Rotate(c, block.Height, tx.Id);
+                        break;
                     case TransactionType.ProfileUpdate:
                         var first = _profiles.TryGetValue(c.From, out var prev) ? prev.FirstHeight : block.Height;
                         // The ML-KEM key stays until a later update names another one, so editing a name does not drop it.
@@ -184,16 +228,106 @@ namespace Deltanium.Blocker.Services.Social
                         _profiles[c.From] = new ProfileEntry(c.From, profile, block.Height, tx.Id, tx.Timestamp, first, boundAt);
                         break;
                     case TransactionType.Follow:
-                        Edge(_followers, c.Target!)[c.From] = new FollowEntry(c.From, block.Height, tx.Timestamp);
-                        Edge(_following, c.From)[c.Target!] = new FollowEntry(c.Target!, block.Height, tx.Timestamp);
+                    {
+                        // Following a key that rotated away follows its successor.
+                        var target = Resolve(c.Target!);
+                        if (target == c.From) break;
+                        Edge(_followers, target)[c.From] = new FollowEntry(c.From, block.Height, tx.Timestamp);
+                        Edge(_following, c.From)[target] = new FollowEntry(target, block.Height, tx.Timestamp);
                         break;
+                    }
                     case TransactionType.Unfollow:
-                        Edge(_followers, c.Target!).Remove(c.From);
-                        Edge(_following, c.From).Remove(c.Target!);
+                    {
+                        var target = Resolve(c.Target!);
+                        Edge(_followers, target).Remove(c.From);
+                        Edge(_following, c.From).Remove(target);
                         break;
+                    }
                 }
             }
             ProcessedHeight = Math.Max(ProcessedHeight, block.Height);
+        }
+
+        /// <summary>The rotation [pk] made (it is retired), or null. Keys are looked up as given, compressed or not.</summary>
+        public RotationEntry? RotationOf(string pk) => Lookup(_rotatedTo, pk);
+
+        /// <summary>The rotation that made [pk] a successor, or null.</summary>
+        public RotationEntry? RotationInto(string pk) => Lookup(_rotatedFrom, pk);
+
+        private static RotationEntry? Lookup(Dictionary<string, RotationEntry> map, string pk)
+        {
+            if (map.TryGetValue(SocialTx.Key(pk), out var r)) return r;
+            try
+            {
+                var k = new PubKey(pk.Trim());
+                return map.TryGetValue(k.Compress().ToHex(), out r) || map.TryGetValue(k.Decompress().ToHex(), out r) ? r : null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>The key that holds [pk]'s account now: [pk], or the end of its chain of rotations.</summary>
+        public string Resolve(string pk)
+        {
+            var k = SocialTx.Key(pk);
+            for (var i = 0; i < 64 && RotationOf(k) is { } r; i++) k = r.Successor;
+            return k;
+        }
+
+        /// <summary>
+        /// Null when [c] (a KeyRotation, already read by <see cref="SocialTx.TryRead"/>) may happen now, else why not:
+        /// the old key has bound its ML-DSA key and has not rotated before; the successor has bound its own ML-DSA key by
+        /// the rotation's signed time, consents with it, and neither rotated nor took over another key.
+        /// </summary>
+        public string? RotationError(SocialContent c)
+        {
+            if (c.Rotation is not { } r) return "not a KeyRotation";
+            var at = c.SignedAt;
+            var own = Binding(c.From);
+            if (own == null || own.BoundAt > at) return "a key rotates only after it bound its ML-DSA key (its ML-DSA signature authorises the rotation)";
+            if (RotationOf(c.From) != null) return "this key already rotated to another key";
+            if (RotationInto(r.Successor) != null) return "the successor already took over another key";
+            if (RotationOf(r.Successor) != null) return "the successor itself rotated away";
+            var next = Binding(r.Successor);
+            if (next == null || next.BoundAt > at) return "the successor must bind its ML-DSA key before the rotation";
+            if (!PqSignature.Verify(next.Dsa, SocialTx.RotationStatement(c.From, r.Successor), r.SuccessorPqSignature))
+                return "successorPqSignature is not the successor's ML-DSA signature over the rotation statement";
+            return null;
+        }
+
+        /// <summary>The successor takes over: profile fields it has not set, followers and follows; the old key is retired.</summary>
+        private void Rotate(SocialContent c, long height, string txId)
+        {
+            var (from, next) = (c.From, c.Rotation!.Successor);
+            var e = new RotationEntry(from, next, c.SignedAt, height, txId);
+            _rotatedTo[from] = e;
+            _rotatedFrom[next] = e;
+            if (_profiles.TryGetValue(from, out var old))
+            {
+                var mine = _profiles.TryGetValue(next, out var n) ? n : null;
+                var p = mine?.Profile ?? new SocialProfile(null, null, null, null);
+                p = p with
+                {
+                    Name = p.Name ?? old.Profile.Name, Bio = p.Bio ?? old.Profile.Bio,
+                    Avatar = p.Avatar ?? old.Profile.Avatar, BirthDate = p.BirthDate ?? old.Profile.BirthDate
+                };
+                _profiles[next] = mine != null ? mine with { Profile = p } : new ProfileEntry(next, p, height, txId, c.SignedAt, height);
+            }
+            foreach (var f in Followers(from).ToList())
+            {
+                Edge(_following, f.PublicKey).Remove(from);
+                if (f.PublicKey == next) continue;
+                Edge(_followers, next)[f.PublicKey] = f;
+                Edge(_following, f.PublicKey)[next] = new FollowEntry(next, f.Height, f.Timestamp);
+            }
+            foreach (var t in Following(from).ToList())
+            {
+                Edge(_followers, t.PublicKey).Remove(from);
+                if (t.PublicKey == next) continue;
+                Edge(_following, next)[t.PublicKey] = t;
+                Edge(_followers, t.PublicKey)[next] = new FollowEntry(next, t.Height, t.Timestamp);
+            }
+            _followers.Remove(from);
+            _following.Remove(from);
         }
 
         private static Dictionary<string, FollowEntry> Edge(Dictionary<string, Dictionary<string, FollowEntry>> map, string key) =>
@@ -208,7 +342,8 @@ namespace Deltanium.Blocker.Services.Social
             if (e == null)
                 try { e = Profile(new PubKey(pk.Trim()).Compress().ToHex()) ?? Profile(new PubKey(pk.Trim()).Decompress().ToHex()); }
                 catch { e = null; }
-            return e?.Profile.Dsa is { } dsa ? new DsaBinding(dsa, e.DsaBoundAt) : null;
+            if (e?.Profile.Dsa is not { } dsa) return null;
+            return RotationOf(pk) is { } r ? new DsaBinding(dsa, e.DsaBoundAt, r.At, r.Successor) : new DsaBinding(dsa, e.DsaBoundAt);
         }
 
         public IReadOnlyList<FollowEntry> Followers(string pk, long sinceTimestamp = 0) =>

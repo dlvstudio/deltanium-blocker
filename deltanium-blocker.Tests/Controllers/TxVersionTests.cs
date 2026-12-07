@@ -87,7 +87,7 @@ public class TxVersionTests
         var json = $"{{\"id\":\"tx9\",\"type\":\"StorageOperation\",\"from\":\"02aa\",\"to\":\"{_store.PubKey.ToHex()}\",\"data\":{{}},\"timestamp\":\"1\",\"fee\":\"0\",\"signature\":\"s\",\"signPayload\":\"p\"," +
                    $"\"origin\":{{\"service\":\"store\",\"version\":\"1.0.0\",\"commit\":\"0900f4c\",\"publicKey\":\"{o.PublicKey}\",\"signature\":\"{o.Signature}\"}}}}";
         var req = JsonSerializer.Deserialize<BlockerTxRequest>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-        req.Origin.Should().Be(o);
+        req.Origin.Should().Be(o with { PqSignature = null });   // the JSON above carries no ML-DSA half
         req.Origin!.IsValidFor("tx9").Should().BeTrue();
     }
 }

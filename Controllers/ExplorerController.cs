@@ -141,6 +141,7 @@ namespace Deltanium.Blocker.Controllers
                     t.From,
                     t.Timestamp,
                     t.Signature,
+                    t.PqSignature,
                     blockHeight = t.BlockHeight,
                     blockId = t.BlockId,
                     data = t.Data
@@ -258,7 +259,8 @@ namespace Deltanium.Blocker.Controllers
                         block.Height,
                         block.Id,
                         "confirmed",
-                        tx.Versions);
+                        tx.Versions,
+                        tx.PqSignature);
                 }
             }
         }
@@ -321,6 +323,7 @@ namespace Deltanium.Blocker.Controllers
             long BlockHeight,
             string? BlockId,
             string Status,
-            List<VersionAttestation>? Versions);
+            List<VersionAttestation>? Versions,
+            string? PqSignature = null);
     }
 }

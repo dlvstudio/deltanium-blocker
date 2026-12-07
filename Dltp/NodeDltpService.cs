@@ -174,7 +174,13 @@ public class NodeDltpService : BackgroundService
         {
             Id = req.Id,
             Status = 200,
-            Headers = { ["X-Node-PubKey"] = key.PubKey.ToHex(), ["X-Node-Proof"] = Convert.ToBase64String(proof) }
+            Headers =
+            {
+                ["X-Node-PubKey"] = key.PubKey.ToHex(), ["X-Node-Proof"] = Convert.ToBase64String(proof),
+                // The ML-DSA half (system context), checked against the node's binding on chain.
+                [Deltanium.Blocker.Services.NodePq.ProofHeader] = Deltanium.Blocker.Services.SystemPq.Sign(
+                    Deltanium.Blocker.Services.NodePq.PrivateHex(key), "DLTP-ID|" + _certHash)
+            }
         };
     }
 
@@ -269,6 +275,7 @@ public class NodeDltpService : BackgroundService
         msg.Headers.TryAddWithoutValidation("X-User-PubKey", key.PubKey.ToHex());
         msg.Headers.TryAddWithoutValidation("X-Timestamp", ts);
         msg.Headers.TryAddWithoutValidation("X-Signature", Convert.ToBase64String(sig.ToDER()));
+        Deltanium.Blocker.Services.NodePq.AddRequestSignature(msg, key, "POST" + path + ts + bodyHash);
         using var res = await _http.SendAsync(msg, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (res.IsSuccessStatusCode)

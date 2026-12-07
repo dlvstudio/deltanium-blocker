@@ -33,7 +33,15 @@ namespace Deltanium.Blocker.Core
         /// A key sets its public profile (name, bio, avatar file id, birth date if it chooses): the user's own signed
         /// request to Central's /api/tx/submit, carried in data.auth like value moves. Public and permanent on chain.
         /// </summary>
-        ProfileUpdate
+        ProfileUpdate,
+        /// <summary>
+        /// Q5 key rotation: a key (the old one) moves its account to a new key, its successor, for good. The old key's own
+        /// signed request to Central's /api/tx/submit (ECDSA and ML-DSA, so a quantum attacker who only has the ECDSA key
+        /// cannot do it) names the successor, which consents with its ECDSA and its bound ML-DSA signature over
+        /// <c>scope("deltanium/rotate v1\n" + old + "\n" + new)</c>. From then on the old key signs nothing; its profile,
+        /// follows and D go to the successor. See Social.SocialTx.
+        /// </summary>
+        KeyRotation
     }
 
     public record Transaction
@@ -52,6 +60,10 @@ namespace Deltanium.Blocker.Core
         public string SignPayload { get; init; } = string.Empty;
         /// <summary>Super Admin's signature over <see cref="SignPayload"/> (TopUp). Empty otherwise.</summary>
         public string? SuperAdminSignature { get; init; }
+        /// <summary>The ML-DSA halves (SystemPq) of <see cref="Signature"/> by Central and of <see cref="SuperAdminSignature"/>,
+        /// over the same <see cref="SignPayload"/>. Empty on txs made before SystemPq.RequiredSince and on users' txs.</summary>
+        public string? PqSignature { get; init; }
+        public string? SuperAdminPqSignature { get; init; }
     }
 }
 

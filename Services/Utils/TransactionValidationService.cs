@@ -44,17 +44,23 @@ namespace Deltanium.Blocker.Services.Utils
         /// <summary>The ML-DSA key a public key bound on chain (from the social index); null skips the ML-DSA rule.</summary>
         public Func<string, DsaBinding?>? DsaBindingFor { get; set; }
 
+        /// <summary>Whether a KeyRotation may happen given the chain (from the social index); null refuses every rotation.</summary>
+        public Func<Social.SocialContent, string?>? RotationCheck { get; set; }
+
         /// <summary>PQ_SIGNATURE_CHECK: enforce (default), warn or off. See <see cref="PqBinding"/>.</summary>
         public string PqMode { get; set; } = PqBinding.Mode;
+
+        /// <summary>PQ_REQUIRED_SINCE: from when every key must have bound an ML-DSA key to move D or send social txs.</summary>
+        public DateTime? PqRequiredSince { get; set; } = PqBinding.RequiredSince;
 
         private Func<string, DsaBinding?>? PqLookup => PqMode == "off" ? null : DsaBindingFor;
 
         /// <summary>Applies the ML-DSA rule to one signed request; in warn mode a failure is only logged.</summary>
-        private string? PqError(string txId, string signer, string message, string timestamp, string? pqSignature)
+        private string? PqError(string txId, string signer, string message, string timestamp, string? pqSignature, string? selfDsa = null)
         {
             var lookup = PqLookup;
             if (lookup == null) return null;
-            var err = PqBinding.Check(lookup(signer), message, timestamp, pqSignature);
+            var err = PqBinding.Check(lookup(signer), message, timestamp, pqSignature, selfDsa, PqRequiredSince);
             if (err == null || PqMode == "enforce") return err;
             _logger.LogWarning("Tx {TxId} (PQ warn mode): {Error}", txId, err);
             return null;
@@ -66,7 +72,15 @@ namespace Deltanium.Blocker.Services.Utils
             out string error)
         {
             if (!Social.SocialTx.TryRead(txId, type, from, data, signPayload, signature, out var c, out error)) return false;
-            if (PqError(txId, from, c!.Message, c.Timestamp, c.PqSignature) is { } pq) { error = pq; return false; }
+            if (PqError(txId, from, c!.Message, c.Timestamp, c.PqSignature, c.Profile?.Dsa) is { } pq) { error = pq; return false; }
+            if (type == TransactionType.KeyRotation)
+            {
+                // Always needs the old key's ML-DSA signature (whatever PQ_REQUIRED_SINCE says) and the successor's consent.
+                if (RotationCheck?.Invoke(c) is { } why || (RotationCheck == null && (why = "key rotation is not available on this node") != null))
+                { error = why; return false; }
+                if (DsaBindingFor?.Invoke(from) is not { } own || !PqSignature.Verify(own.Dsa, c.Message, c.PqSignature))
+                { error = "a KeyRotation needs the old key's ML-DSA signature (auth.pqSignature)"; return false; }
+            }
             if (c.Profile?.Dsa is { } dsa && PqLookup?.Invoke(from) is { } bound && bound.Dsa != dsa)
             {
                 error = "this key already bound another ML-DSA key; it cannot be replaced";
@@ -244,6 +258,14 @@ namespace Deltanium.Blocker.Services.Utils
                 _logger.LogWarning("Validation failed for tx {TxId}: {Error}", req.Id, error);
                 return false;
             }
+            // The Store's ML-DSA half (system context) over the hash, once the Store has bound its ML-DSA key and the
+            // contract was made after that (older contracts, signed before the binding, still resubmit).
+            if (StorePqError(storageNodePublicKey, hash, contractElement, contentElement, req.Timestamp) is { } storePq)
+            {
+                error = "Contract: " + storePq;
+                _logger.LogWarning("Validation failed for tx {TxId}: {Error}", req.Id, error);
+                return false;
+            }
             if (!string.Equals(req.From, appPublicKey, StringComparison.OrdinalIgnoreCase))
             {
                 error = "StorageOperation from must match contract app public key";
@@ -277,8 +299,25 @@ namespace Deltanium.Blocker.Services.Utils
                     _logger.LogWarning("Validation failed for tx {TxId}: {Error}", req.Id, error);
                     return false;
                 }
+                var centralPq = contractElement.TryGetProperty("centralPqSignature", out var cpq) && cpq.ValueKind == JsonValueKind.String
+                    ? cpq.GetString() : null;
+                if (SystemPq.Check("Central", SystemPq.CentralDsa, hash, centralPq, req.Timestamp) is { } pqContract)
+                {
+                    error = "Monthly contract: " + pqContract;
+                    _logger.LogWarning("Validation failed for tx {TxId}: {Error}", req.Id, error);
+                    return false;
+                }
             }
             return true;
+        }
+
+        public string? StorePqError(string storePublicKey, string hash, JsonElement contractElement, JsonElement contentElement, long txTimestamp)
+        {
+            if (DsaBindingFor?.Invoke(storePublicKey) is not { } b) return null;
+            var made = ContentLong(contentElement, "createdAtUnix") ?? txTimestamp;
+            if (made < b.BoundAt) return null;
+            var pq = contractElement.TryGetProperty("storageNodePqSignature", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+            return SystemPq.Check("the Store", b.Dsa, hash, pq, made);
         }
 
         private static long? ContentLong(JsonElement content, string name) =>
@@ -453,6 +492,12 @@ namespace Deltanium.Blocker.Services.Utils
                 error = "Invalid Super Admin signature on TopUp";
                 return false;
             }
+            if ((SystemPq.Check("Central", SystemPq.CentralDsa, req.SignPayload, req.PqSignature, req.Timestamp)
+                 ?? SystemPq.Check("Super Admin", SystemPq.SuperAdminDsa, req.SignPayload, req.SuperAdminPqSignature, req.Timestamp)) is { } pq)
+            {
+                error = "TopUp: " + pq;
+                return false;
+            }
 
             return true;
         }
@@ -494,6 +539,11 @@ namespace Deltanium.Blocker.Services.Utils
             if (!SignatureVerifier.Verify(_trustedCentralPublicKey, req.SignPayload, req.Signature))
             {
                 error = "Invalid Central signature on StorageTerm";
+                return false;
+            }
+            if (SystemPq.Check("Central", SystemPq.CentralDsa, req.SignPayload, req.PqSignature, req.Timestamp) is { } pqTerm)
+            {
+                error = "StorageTerm: " + pqTerm;
                 return false;
             }
             try
@@ -569,6 +619,11 @@ namespace Deltanium.Blocker.Services.Utils
                 error = "Invalid Central signature on LedgerRows";
                 return false;
             }
+            if (SystemPq.Check("Central", SystemPq.CentralDsa, req.SignPayload, req.PqSignature, req.Timestamp) is { } pqRows)
+            {
+                error = "LedgerRows: " + pqRows;
+                return false;
+            }
             try
             {
                 var list = Ledger.ChainLedger.ParseRows(rows);
@@ -592,7 +647,7 @@ namespace Deltanium.Blocker.Services.Utils
                 if (LedgerAuthMode != "off")
                 {
                     Func<string, bool>? used = LedgerAuthUsedBefore == null ? null : sig => LedgerAuthUsedBefore(sig, seq);
-                    var authErr = Ledger.LedgerRowAuth.Check(list, LedgerAuthSince, used, PqLookup);
+                    var authErr = Ledger.LedgerRowAuth.Check(list, LedgerAuthSince, used, PqLookup, PqRequiredSince);
                     if (authErr != null && authErr.Contains("ML-DSA", StringComparison.Ordinal) && PqMode == "warn")
                     {
                         _logger.LogWarning("LedgerRows {TxId} (PQ warn mode): {Error}", req.Id, authErr);
@@ -673,7 +728,8 @@ namespace Deltanium.Blocker.Services.Utils
 
         private static BlockerTxRequest Req(Transaction tx, JsonElement data, string payload) =>
             new(tx.Id, tx.Type.ToString(), tx.From, tx.To, data, tx.Timestamp,
-                tx.Fee.ToString("F10", CultureInfo.InvariantCulture), tx.Signature, payload, tx.SuperAdminSignature);
+                tx.Fee.ToString("F10", CultureInfo.InvariantCulture), tx.Signature, payload, tx.SuperAdminSignature,
+                PqSignature: tx.PqSignature, SuperAdminPqSignature: tx.SuperAdminPqSignature);
 
         public bool VerifyDecision(DecisionResponse response, string expectedTxId, string blockerPubKey)
         {
@@ -715,6 +771,11 @@ namespace Deltanium.Blocker.Services.Utils
             if (!SignatureVerifier.Verify(pubKeyToUse, toSign, response.Signature))
             {
                 _logger.LogWarning("Decision {TxId} rejected: Invalid Central API signature.", expectedTxId);
+                return false;
+            }
+            if (SystemPq.Check("Central", SystemPq.CentralDsa, toSign, response.PqSignature, Math.Max(payload.IssuedAt, now)) is { } pq)
+            {
+                _logger.LogWarning("Decision {TxId} rejected: {Error}.", expectedTxId, pq);
                 return false;
             }
             return true;

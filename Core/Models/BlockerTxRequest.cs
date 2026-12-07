@@ -16,6 +16,9 @@ namespace Deltanium.Blocker.Core.Models
         string SignPayload,
         string? SuperAdminSignature = null,
         /// <summary>Signed version of the Store that submitted this tx (Stores only).</summary>
-        VersionAttestation? Origin = null
+        VersionAttestation? Origin = null,
+        /// <summary>ML-DSA halves (SystemPq) of Central's and Super Admin's signatures over SignPayload.</summary>
+        string? PqSignature = null,
+        string? SuperAdminPqSignature = null
     );
 }

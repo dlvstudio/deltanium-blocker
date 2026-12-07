@@ -92,6 +92,14 @@ namespace Deltanium.Blocker.Services
                 }
             }
 
+            var tipTimestamp = block.Height > 0 ? state.Chain.LastOrDefault(b => b.Height == block.Height - 1)?.Timestamp ?? 0 : 0;
+            if (SystemPq.CheckBlock(block, tipTimestamp) is { } pq)
+            {
+                reason = pq;
+                _logger.LogWarning($"Validation failed for block {block.Id}: {reason}");
+                return false;
+            }
+
             reason = string.Empty;
             return true;
         }

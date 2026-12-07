@@ -27,6 +27,11 @@ namespace Deltanium.Blocker.Controllers
             kem = p?.Profile.Kem,
             dsa = p?.Profile.Dsa,
             dsaBoundAt = p is { DsaBoundAt: > 0 } ? p.DsaBoundAt : (long?)null,
+            // Q5: the key this one moved to (it signs nothing after rotatedAt), and the key it took over, if any.
+            rotatedTo = i.RotationOf(pk)?.Successor,
+            rotatedAt = i.RotationOf(pk)?.At,
+            rotatedFrom = i.RotationInto(pk)?.From,
+            currentKey = i.Resolve(pk),
             hasProfile = p != null,
             updatedAtHeight = p?.Height,
             updatedTx = p?.TxId,
